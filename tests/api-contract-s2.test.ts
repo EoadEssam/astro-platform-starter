@@ -64,12 +64,12 @@ const strings = (n: unknown, key = '', out: [string, string][] = []): [string, s
 describe('OpenAPI S2: clients, projects, assignments', () => {
     it('is marked as approved, like S1 (round 8: was a draft)', () => {
         // round 10: 1.3.0 approved 2026-11-26 (S3 and my_grants); S2 itself is unchanged since 1.2.0 (round 9: 1.3.0-draft)
-        expect(doc.info.version).toBe('1.4.0'); // round 12 (owner decision 2026-11-26): R-2, R-4, R-5 additions (round 11: 1.3.1)
+        expect(doc.info.version).toBe('1.5.0');
         expect(doc.info.description).toMatch(/APPROVED by the owner on 2026-11-21/); // S1 stays approved
         expect(doc.info.description).toMatch(/S2 — clients, projects and assignments \(version 1\.2\.0\): APPROVED by the owner on 2026-11-21/);
         for (const o of s2) expect([o.op.operationId, o.op['x-ambs-status']]).toEqual([o.op.operationId, 'approved']);
-        // round 10: nothing in the contract is a draft any more (round 9: only the 1.3.0-draft paragraph was)
-        expect(JSON.stringify(doc)).not.toMatch(/x-ambs-status":"draft|NOT APPROVED|1\.3\.0-draft/);
+        expect(all.filter((o) => o.op['x-ambs-status'] === 'draft')).toEqual([]);
+        expect(JSON.stringify(doc)).not.toMatch(/NOT APPROVED|\d+\.\d+\.\d+-draft/);
         expect(s2.map((o) => o.op.operationId).sort()).toEqual(
             [
                 'archiveClient',
