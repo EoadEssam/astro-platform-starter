@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: AMBS gateway API — company, membership, roles, invitations
-  version: 1.5.0-draft
-  summary: APPROVED by the owner on 2026-11-21 (slices S1 and S2) and on 2026-11-26 (slice S3, my_grants, and the 1.3.1 and 1.4.0 additions). The 1.5.0-draft additions (2026-11-30) are a DRAFT for review, NOT APPROVED. Contract first (launch plan item 8); screens build on its examples.
+  version: 1.5.0
+  summary: APPROVED by the owner on 2026-11-21 (slices S1 and S2) and on 2026-11-26 (slice S3, my_grants, and the 1.3.1 and 1.4.0 additions). The owner approved the 1.5.0 additions on 2026-11-30. Contract first (launch plan item 8); screens build on its examples.
   license:
     name: Proprietary — private API of the AMBS platform
     identifier: LicenseRef-AMBS-Proprietary
@@ -65,10 +65,10 @@ info:
     - `voided_by_membership_id` and `voided_at` on an expense (R-2).
     - The order of checks on one expense is written down (R-2): see the `expenses` tag.
 
-    **1.5.0-draft (prepared 2026-11-30 at the owner's request of 2026-11-29 23:58): a DRAFT for review, NOT APPROVED.**
+    **1.5.0: APPROVED by the owner on 2026-11-30.**
     Nothing below is approved until the owner approves this version; everything approved above stays as it is. Additions
     only, for the two financial writes (`POST /expenses`, `POST /expenses/{expenseId}/payments`):
-    - `GET /expense-operations/lookup` (`x-ambs-status: draft`): the expense or payment a write recorded, found by its
+    - `GET /expense-operations/lookup` (`x-ambs-status: approved`): the expense or payment a write recorded, found by its
       original `Idempotency-Key`. It is how a write whose answer was lost is settled, within the 24-hour log and after it.
     - The answer to a retry: `X-AMBS-Idempotent-Replay` (`log`, `durable`). After the 24-hour log expired, the same key and
       request answer the original operation with the expense as it is now, and nothing is written.
@@ -1559,7 +1559,7 @@ paths:
       responses:
         '201':
           description: |
-            The expense created, as a draft. **1.5.0-draft:** a retry with the same `Idempotency-Key` and request answers the
+            The expense created, as a draft. **1.5.0:** a retry with the same `Idempotency-Key` and request answers the
             same operation, 201 again, with `X-AMBS-Idempotent-Replay`: `log` (the stored answer, within 24 hours) or
             `durable` (after the log expired: the original expense found by the durable key, as it is now). Nothing is
             written. The header is absent on the first execution.
@@ -1942,7 +1942,7 @@ paths:
       responses:
         '200':
           description: |
-            The expense with the payment counted. **1.5.0-draft:** a retry with the same `Idempotency-Key` and request
+            The expense with the payment counted. **1.5.0:** a retry with the same `Idempotency-Key` and request
             answers the same payment, 200 again, with `X-AMBS-Idempotent-Replay`: `log` (the stored answer, within 24
             hours) or `durable` (after the log expired: the expense as it is now, the payment counted once). No second
             payment, no balance change, no audit line. The header is absent on the first execution.
@@ -1981,11 +1981,11 @@ paths:
     get:
       tags: [expenses]
       operationId: lookupExpenseOperation
-      x-ambs-status: draft
+      x-ambs-status: approved
       x-ambs-permission: expense.read
-      summary: The expense or payment a financial write recorded, found by its Idempotency-Key (1.5.0-draft, NOT APPROVED)
+      summary: The expense or payment a financial write recorded, found by its Idempotency-Key (1.5.0)
       description: |
-        **1.5.0-draft, NOT APPROVED.** Needs `expense.read` (none → `403 permission_denied`, whatever the key). Reads the
+        **1.5.0.** Needs `expense.read` (none → `403 permission_denied`, whatever the key). Reads the
         durable record of the key sent in `Idempotency-Key`: the operation a `POST /expenses` or
         `POST /expenses/{expenseId}/payments` recorded under it, and its ids. The company and the membership come from the
         session (§3.2); the key is looked up among the caller's own keys in the current company only. Nothing is created,
@@ -2146,7 +2146,7 @@ components:
         lost gets the stored result. The same key with another fingerprint (another request, or the same request from
         another context) → `422 idempotency_key_reused`. A replay returns the stored result only, never a stored cookie.
 
-        **1.5.0-draft, for the two financial writes (owner decisions of 2026-11-29; NOT APPROVED as a contract version):**
+        **1.5.0, for the two financial writes (owner decisions of 2026-11-29):**
         - `amount` and `tax_amount` count by their exact decimal value in the fingerprint, in the 24-hour log as in the
           durable key: `250.5` and `250.50` are one request, `250.51` another; a tax left out is not `0` (22:30).
         - A retry is judged as the change it is, now: while the subscription is read-only it is refused
@@ -2268,7 +2268,7 @@ components:
         type: string
     IdempotentReplay:
       description: |
-        1.5.0-draft, NOT APPROVED. Present only when this answer is a replay of an earlier request with the same
+        1.5.0. Present only when this answer is a replay of an earlier request with the same
         `Idempotency-Key` and fingerprint; absent on the first execution. `log`: the answer kept in the 24-hour operation
         log. `durable`: the log expired, and the original operation was found by the durable key: the success status of
         the operation, with the expense as it is now. Either way nothing was written. A client may ignore it.
@@ -2278,7 +2278,7 @@ components:
         enum: [log, durable]
     IdempotentReplayLogged:
       description: |
-        1.5.0-draft, NOT APPROVED. On a refusal: present only when it is the refusal kept in the 24-hour operation log for
+        1.5.0. On a refusal: present only when it is the refusal kept in the 24-hour operation log for
         this key and fingerprint (a refusal caused by the request itself). A refusal is never answered from the durable
         key, and a refusal caused by the caller's access is never kept.
       required: false
@@ -3370,7 +3370,7 @@ components:
           $ref: '#/components/schemas/SessionGenerations'
     ExpenseOperation:
       description: |
-        1.5.0-draft, NOT APPROVED. What a financial write recorded under one `Idempotency-Key`: ids only, no amount. A
+        1.5.0. What a financial write recorded under one `Idempotency-Key`: ids only, no amount. A
         payment names its own row, so two intended payments of the same amount are told apart.
       oneOf:
         - type: object
@@ -3397,7 +3397,7 @@ components:
       type: object
       additionalProperties: false
       required: [operation, session]
-      description: 1.5.0-draft, NOT APPROVED. The answer of `GET /expense-operations/lookup`.
+      description: 1.5.0. The answer of `GET /expense-operations/lookup`.
       properties:
         operation:
           $ref: '#/components/schemas/ExpenseOperation'
@@ -3424,7 +3424,7 @@ components:
       description: |
         `permission_denied`, `membership_revoked` or `tenant_selection_denied`; and, for S3 (1.3.0, *approved* 2026-11-26),
         `subscription_read_only` (a change to an expense while the subscription is expired or suspended, backend C15).
-        The session stays. 1.5.0-draft: on the two financial writes every 403 is caused by the caller's access now, is
+        The session stays. 1.5.0: on the two financial writes every 403 is caused by the caller's access now, is
         never kept in the operation log, and is evaluated again at the next request with the same key; **on a retry it
         does not say whether the operation was recorded** (`GET /expense-operations/lookup` tells). A retry is refused
         `403 subscription_read_only` while the subscription is read-only, even when its answer is still in the log.
@@ -3438,7 +3438,7 @@ components:
     NotFound:
       x-ambs-codes: [not_found]
       description: |
-        Not found or not visible to this user in this company (no hint which). 1.5.0-draft, on the two financial writes:
+        Not found or not visible to this user in this company (no hint which). 1.5.0, on the two financial writes:
         a `404` caused by the caller's access now (outside the scope) is never kept in the operation log and is evaluated
         again at the next request; one caused by the request itself (a category or supplier that does not exist in the
         company) is kept 24 hours and its replay carries `X-AMBS-Idempotent-Replay: log`. On a retry it does not say
@@ -3741,7 +3741,7 @@ components:
           updated_at: '2026-11-20T09:00:00Z'
         session: { generation: 2, context_generation: 1 }
     ExpenseA1LaterReplay:
-      summary: 1.5.0-draft — a retry of the first payment after the 24-hour log expired (X-AMBS-Idempotent-Replay durable)
+      summary: 1.5.0 — a retry of the first payment after the 24-hour log expired (X-AMBS-Idempotent-Replay durable)
       description: |
         The expense as it is now: a second, intended payment of 400.00 was recorded since, so it shows 900.00 paid. The
         retried payment of 500.00 is counted once; nothing was written by the retry.
@@ -3772,7 +3772,7 @@ components:
           updated_at: '2026-11-22T09:00:00Z'
         session: { generation: 2, context_generation: 1 }
     ExpenseA4Created:
-      summary: 1.5.0-draft — a new expense, first execution (no X-AMBS-Idempotent-Replay)
+      summary: 1.5.0 — a new expense, first execution (no X-AMBS-Idempotent-Replay)
       value:
         expense:
           id: SAMPLE-EXPENSE-A-4
@@ -3800,7 +3800,7 @@ components:
           updated_at: '2026-11-29T08:00:00Z'
         session: { generation: 2, context_generation: 1 }
     ExpenseA4LaterReplay:
-      summary: 1.5.0-draft — the same request retried after the 24-hour log expired (X-AMBS-Idempotent-Replay durable)
+      summary: 1.5.0 — the same request retried after the 24-hour log expired (X-AMBS-Idempotent-Replay durable)
       description: The original expense as it is now (submitted since); 201 again, nothing written, never a second expense.
       value:
         expense:
@@ -3829,12 +3829,12 @@ components:
           updated_at: '2026-11-30T07:30:00Z'
         session: { generation: 2, context_generation: 1 }
     ExpenseOperationPaymentA1:
-      summary: 1.5.0-draft — the key named a payment
+      summary: 1.5.0 — the key named a payment
       value:
         operation: { operation_kind: expense.payment, expense_id: SAMPLE-EXPENSE-A-1, payment_id: SAMPLE-EXPPAY-A-1 }
         session: { generation: 2, context_generation: 1 }
     ExpenseOperationCreateA4:
-      summary: 1.5.0-draft — the key named a new expense
+      summary: 1.5.0 — the key named a new expense
       value:
         operation: { operation_kind: expense.create, expense_id: SAMPLE-EXPENSE-A-4 }
         session: { generation: 2, context_generation: 1 }

@@ -47,8 +47,7 @@ const strings = (n: unknown, key = '', out: [string, unknown][] = []): [string, 
 describe('OpenAPI S3: expenses', () => {
     // round 10 (owner decision 2026-11-26): approved, with the payments list of O-6 (round 9: a draft of 13 operations)
     it('is approved, every operation marked so', () => {
-        // round 13 (owner request 2026-11-29 23:58): 1.5.0 drafted on the contract draft path, NOT APPROVED (round 12: 1.4.0)
-        expect(doc.info.version).toBe('1.5.0-draft'); // round 12 (owner decision 2026-11-26): R-2, R-4, R-5 additions (round 11: 1.3.1)
+        expect(doc.info.version).toBe('1.5.0');
         expect(s3.map((o) => o.op.operationId).sort()).toEqual(
             [
                 'approveExpense',
@@ -60,7 +59,7 @@ describe('OpenAPI S3: expenses', () => {
                 'listExpensePayments',
                 'listExpenseSuppliers', // round 12 (owner decision 2026-11-26, R-5)
                 'listExpenses',
-                'lookupExpenseOperation', // round 13 (owner request 2026-11-29 23:58): 1.5.0-draft, NOT APPROVED
+                'lookupExpenseOperation',
                 'recordExpensePayment',
                 'rejectExpense',
                 'submitExpense',
@@ -69,9 +68,7 @@ describe('OpenAPI S3: expenses', () => {
                 'voidExpense'
             ].sort()
         );
-        // round 13: every S3 operation stays approved except the 1.5.0-draft lookup, a draft until the owner approves it
-        for (const o of s3)
-            expect([o.op.operationId, o.op['x-ambs-status']]).toEqual([o.op.operationId, o.op.operationId === 'lookupExpenseOperation' ? 'draft' : 'approved']);
+        for (const o of s3) expect([o.op.operationId, o.op['x-ambs-status']]).toEqual([o.op.operationId, 'approved']);
         expect(doc.tags.find((t: { name: string }) => t.name === 'expenses').description).toMatch(/approved 2026-11-26/);
         expect(doc.info.description).toMatch(/S3 — expenses, and `my_grants` \(version 1\.3\.0\): APPROVED by the owner on 2026-11-26/);
     });

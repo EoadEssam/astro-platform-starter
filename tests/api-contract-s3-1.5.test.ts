@@ -2,8 +2,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
-// Round 13 (owner request 2026-11-29 23:58): contract 1.5.0-draft, NOT APPROVED, drafted on the contract draft path for
-// review before merging or releasing. Critical level (money). What it adds for the two financial writes:
+// Contract 1.5.0 approved on 2026-11-30. What it adds for the two financial writes:
 // - GET /expense-operations/lookup: the operation recorded under an Idempotency-Key (ids only);
 // - the answer to a retry: X-AMBS-Idempotent-Replay (log, durable), and after the 24-hour log the original operation;
 // - the operation-log rules the owner decided on 2026-11-29 (22:30, 23:20, 23:49);
@@ -35,11 +34,11 @@ const units = (a: string) => {
     return BigInt(i) * 10000n + BigInt((f + '0000').slice(0, 4));
 };
 
-describe('1.5.0-draft: the lookup by Idempotency-Key', () => {
-    it('is one GET, a draft, needing expense.read, with the key in a header and nothing in the URL', () => {
-        expect(doc.info.version).toBe('1.5.0-draft');
+describe('1.5.0: the lookup by Idempotency-Key', () => {
+    it('is one approved GET, needing expense.read, with the key in a header and nothing in the URL', () => {
+        expect(doc.info.version).toBe('1.5.0');
         expect(Object.keys(doc.paths['/expense-operations/lookup'])).toEqual(['get']);
-        expect([lookup.operationId, lookup['x-ambs-status'], lookup['x-ambs-permission']]).toEqual(['lookupExpenseOperation', 'draft', 'expense.read']);
+        expect([lookup.operationId, lookup['x-ambs-status'], lookup['x-ambs-permission']]).toEqual(['lookupExpenseOperation', 'approved', 'expense.read']);
         const params = (lookup.parameters ?? []).map(deref);
         expect(params.map((p: any) => [p.name, p.in, p.required])).toEqual([['Idempotency-Key', 'header', true]]);
         expect([params[0].schema.minLength, params[0].schema.maxLength]).toEqual([16, 128]);
@@ -66,7 +65,7 @@ describe('1.5.0-draft: the lookup by Idempotency-Key', () => {
     });
 });
 
-describe('1.5.0-draft: the answer to a retry of a financial write', () => {
+describe('1.5.0: the answer to a retry of a financial write', () => {
     it('marks a replay with X-AMBS-Idempotent-Replay, optional, log or durable, on the success of both writes', () => {
         expect([H.IdempotentReplay.required, H.IdempotentReplay.schema.enum]).toEqual([false, ['log', 'durable']]);
         for (const [op, status] of [
@@ -108,7 +107,7 @@ describe('1.5.0-draft: the answer to a retry of a financial write', () => {
     });
 });
 
-describe('1.5.0-draft: error codes, machine-readable', () => {
+describe('1.5.0: error codes, machine-readable', () => {
     it('lists the codes of every shared error response, each one a code of the contract', () => {
         for (const [name, r] of Object.entries(R)) {
             if (name === 'NotDefined') continue;
@@ -122,7 +121,7 @@ describe('1.5.0-draft: error codes, machine-readable', () => {
     });
 });
 
-describe('1.5.0-draft: what the accountant sees (x-ambs-scenarios)', () => {
+describe('1.5.0: what the accountant sees (x-ambs-scenarios)', () => {
     const scenarios = lookup['x-ambs-scenarios'] as any[];
 
     it('has the three scenarios the owner asked for', () => {
@@ -180,7 +179,7 @@ describe('1.5.0-draft: what the accountant sees (x-ambs-scenarios)', () => {
     });
 });
 
-describe('1.5.0-draft: the new examples', () => {
+describe('1.5.0: the new examples', () => {
     const fresh = ['ExpenseA1LaterReplay', 'ExpenseA4Created', 'ExpenseA4LaterReplay', 'ExpenseOperationPaymentA1', 'ExpenseOperationCreateA4'];
 
     it('uses SAMPLE identifiers and descriptions only', () => {

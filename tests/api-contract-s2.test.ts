@@ -64,26 +64,12 @@ const strings = (n: unknown, key = '', out: [string, string][] = []): [string, s
 describe('OpenAPI S2: clients, projects, assignments', () => {
     it('is marked as approved, like S1 (round 8: was a draft)', () => {
         // round 10: 1.3.0 approved 2026-11-26 (S3 and my_grants); S2 itself is unchanged since 1.2.0 (round 9: 1.3.0-draft)
-        // round 13 (owner request 2026-11-29 23:58): 1.5.0 drafted on the contract draft path, NOT APPROVED; S2 unchanged
-        expect(doc.info.version).toBe('1.5.0-draft'); // round 12 (owner decision 2026-11-26): 1.4.0 (round 11: 1.3.1)
+        expect(doc.info.version).toBe('1.5.0');
         expect(doc.info.description).toMatch(/APPROVED by the owner on 2026-11-21/); // S1 stays approved
         expect(doc.info.description).toMatch(/S2 — clients, projects and assignments \(version 1\.2\.0\): APPROVED by the owner on 2026-11-21/);
         for (const o of s2) expect([o.op.operationId, o.op['x-ambs-status']]).toEqual([o.op.operationId, 'approved']);
-        // round 10: nothing in the contract was a draft any more (round 9: only the 1.3.0-draft paragraph was). Round 13
-        // (owner request 2026-11-29 23:58): the 1.5.0-draft is the only draft: one draft operation, the lookup, and every
-        // "NOT APPROVED" belongs to it.
-        expect(all.filter((o) => o.op['x-ambs-status'] === 'draft').map((o) => o.op.operationId)).toEqual(['lookupExpenseOperation']);
-        expect(JSON.stringify(doc)).not.toMatch(/1\.3\.0-draft/);
-        const texts: string[] = [];
-        const collect = (n: unknown): void => {
-            if (typeof n === 'string') texts.push(n);
-            else if (Array.isArray(n)) n.forEach(collect);
-            else if (n && typeof n === 'object') Object.values(n).forEach(collect);
-        };
-        collect(doc);
-        const notApproved = texts.filter((t) => /NOT APPROVED/.test(t));
-        expect(notApproved.length).toBeGreaterThan(0);
-        for (const t of notApproved) expect([t.slice(0, 80), /1\.5\.0-draft/.test(t)]).toEqual([t.slice(0, 80), true]);
+        expect(all.filter((o) => o.op['x-ambs-status'] === 'draft')).toEqual([]);
+        expect(JSON.stringify(doc)).not.toMatch(/NOT APPROVED|\d+\.\d+\.\d+-draft/);
         expect(s2.map((o) => o.op.operationId).sort()).toEqual(
             [
                 'archiveClient',

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { parse } from 'yaml';
 
-// Round 13 (owner request 2026-11-29 23:58): the 1.5.0-draft only adds to the approved 1.4.0, so a client written for
+// Round 13 (owner request 2026-11-29 23:58): the 1.5.0 only adds to the approved 1.4.0, so a client written for
 // 1.4.0 keeps working. Compared with the approved 1.4.0 kept byte for byte in
 // docs/ambs-integration/evidence/contract-1.4.0 (main 386486d; its SHA-256 is checked here first). "Only adds" means:
 // - every 1.4.0 path, method and operationId is still there; no parameter became required and none was added as required;
@@ -40,11 +40,11 @@ const params = (doc: any, o: { item: any; op: any }) =>
     [...(o.item.parameters ?? []), ...(o.op.parameters ?? [])].map((p: any) => (p.$ref ? at(doc, p.$ref) : p));
 const response = (doc: any, r: any) => (r?.$ref ? at(doc, r.$ref) : r);
 
-describe('1.5.0-draft against the approved 1.4.0: additions only', () => {
+describe('1.5.0 against the approved 1.4.0: additions only', () => {
     it('compares with the approved 1.4.0, byte for byte', () => {
         expect(createHash('sha256').update(oldText).digest('hex')).toBe(APPROVED_SHA256);
         expect(OLD.info.version).toBe('1.4.0');
-        expect(NEW.info.version).toBe('1.5.0-draft');
+        expect(NEW.info.version).toBe('1.5.0');
     });
 
     it('keeps every path, method and operationId, and adds only the lookup', () => {

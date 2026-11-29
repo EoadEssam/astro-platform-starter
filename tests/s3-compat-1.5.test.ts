@@ -7,8 +7,8 @@ import { operation, undecided } from '../src/app/s3/operation';
 import type { ApiRequest, ApiResponse, ExpensePaymentInput } from '../src/app/api/types';
 
 // Round 13 (owner request 2026-11-29 23:58): does the client of this repository, written for 1.4.0, keep working when a
-// gateway answers as the 1.5.0-draft says? The client is unchanged; a stub transport answers with the contract's own
-// 1.5.0-draft examples and codes. What 1.5.0-draft changes for a client:
+// gateway answers as the 1.5.0 says? The client is unchanged; a stub transport answers with the contract's own
+// 1.5.0 examples and codes. What 1.5.0 changes for a client:
 //   a retry may be answered from the durable key (a success, with X-AMBS-Idempotent-Replay); a retry may be refused 403/404
 //   although the operation was recorded; 503 operation_outcome_unknown is answered in more places; a new GET path.
 // The 1.4.0 client never sends a key twice (src/app/s3/operation.ts) and never reads response headers (ApiResponse has
@@ -31,7 +31,7 @@ function stub(answers: ((req: ApiRequest) => ApiResponse | Promise<ApiResponse>)
     return { api, sent };
 }
 
-describe('the 1.4.0 client against 1.5.0-draft answers', () => {
+describe('the 1.4.0 client against 1.5.0 answers', () => {
     it('takes a replayed success (log or durable) as the success it is: the expense, as the server shows it now', async () => {
         const { api } = stub([() => ({ status: 200, body: example('ExpenseA1LaterReplay') })]);
         const r = await api.recordExpensePayment('SAMPLE-EXPENSE-A-1', PAYMENT, 'SAMPLE-IDEMPOTENCY-0001-abcdef');
@@ -80,7 +80,7 @@ describe('the 1.4.0 client against 1.5.0-draft answers', () => {
         expect(keys[0]).not.toBe(keys[1]);
     });
 
-    it('reads a 403 or 404 on a first sending as nothing recorded, which 1.5.0-draft keeps true', async () => {
+    it('reads a 403 or 404 on a first sending as nothing recorded, which 1.5.0 keeps true', async () => {
         for (const code of ['subscription_read_only', 'permission_denied', 'not_found'] as const) {
             const status = code === 'not_found' ? 404 : 403;
             const { api } = stub([() => ({ status, body: { error: { code, message: 'x' }, session: { generation: 2, context_generation: 1 } } })]);
@@ -97,7 +97,7 @@ describe('the 1.4.0 client against 1.5.0-draft answers', () => {
         expect(doc.info.description).toMatch(/A 4xx answer to\s+the \*\*first\*\* sending of a key still means nothing was recorded/);
     });
 
-    it('has a text for every code the 1.5.0-draft writes and lookup can answer', () => {
+    it('has a text for every code the 1.5.0 writes and lookup can answer', () => {
         const refs = ['/expenses', '/expenses/{expenseId}/payments', '/expense-operations/lookup'].flatMap((p) =>
             Object.values(doc.paths[p]).flatMap((op: any) =>
                 Object.values(op.responses ?? {})
