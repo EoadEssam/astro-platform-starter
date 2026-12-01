@@ -47,7 +47,7 @@ const strings = (n: unknown, key = '', out: [string, unknown][] = []): [string, 
 describe('OpenAPI S3: expenses', () => {
     // round 10 (owner decision 2026-11-26): approved, with the payments list of O-6 (round 9: a draft of 13 operations)
     it('is approved, every operation marked so', () => {
-        expect(doc.info.version).toBe('1.5.0');
+        expect(doc.info.version).toBe('1.5.1'); // 1.5.1 draft (owner decisions 2026-12-01); S3 unchanged
         expect(s3.map((o) => o.op.operationId).sort()).toEqual(
             [
                 'approveExpense',

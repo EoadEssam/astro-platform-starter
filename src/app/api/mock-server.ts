@@ -8,7 +8,8 @@
 //      method + path + body + the X-AMBS-Context-Generation sent. Same fingerprint → the stored result with the
 //      current generations; another fingerprint (another request, or the same one from another context) → 422
 //      `idempotency_key_reused`. It stores status and body only (no cookie, no session id). It comes before step 4,
-//      so a company choice retried after its response body was lost gets the stored result (contract 1.1.0 §4.8);
+//      so a company choice retried after its response body was lost gets the stored result (contract 1.1.0 §4.8),
+//      while the caller's membership in that company is still active (1.5.1, proposed in the draft);
 //   4. mutations: a generation other than the current one → 409 `tenant_changed`;
 //   5. the company context: none → 409 `context_required`; the caller's membership revoked → 403
 //      `membership_revoked` and the context is dropped (context_generation rises, §4.6);
@@ -105,6 +106,19 @@ export function handle(state: MockState, req: ApiRequest, { user, now = Date.now
         const logged = state.log[`${user}|${key}`];
         if (logged) {
             if (logged.fingerprint !== fingerprint) return fail(422, 'idempotency_key_reused', session);
+            // 1.5.1 (proposed in the draft): a company choice replayed from the log only while the caller's membership in
+            // that company is still active; withdrawn since → 403 membership_revoked, never kept (evaluated every time)
+            if (req.path === '/session/tenant' && logged.status < 300) {
+                const chosen = (logged.body as { company?: { id?: string } }).company?.id;
+                const t = chosen ? state.tenants[chosen] : undefined;
+                if (!t || !activeMembership(t, user)) {
+                    if (session.tenant === chosen) {
+                        session.tenant = null;
+                        session.context_generation += 1;
+                    }
+                    return fail(403, 'membership_revoked', session);
+                }
+            }
             const b = copy(logged.body) as Record<string, unknown>;
             return { status: logged.status, body: { ...b, session: gens(session) } };
         }

@@ -36,7 +36,7 @@ const units = (a: string) => {
 
 describe('1.5.0: the lookup by Idempotency-Key', () => {
     it('is one approved GET, needing expense.read, with the key in a header and nothing in the URL', () => {
-        expect(doc.info.version).toBe('1.5.0');
+        expect(doc.info.version).toBe('1.5.1'); // 1.5.1 draft (owner decisions 2026-12-01); the lookup unchanged
         expect(Object.keys(doc.paths['/expense-operations/lookup'])).toEqual(['get']);
         expect([lookup.operationId, lookup['x-ambs-status'], lookup['x-ambs-permission']]).toEqual(['lookupExpenseOperation', 'approved', 'expense.read']);
         const params = (lookup.parameters ?? []).map(deref);

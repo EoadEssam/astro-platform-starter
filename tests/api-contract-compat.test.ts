@@ -13,7 +13,12 @@ import { parse } from 'yaml';
 const APPROVED_SHA256 = '98669d8b6b16ad5fae42f9ef7925eee49bbf23a575fd1b9567981685b8c46fda';
 const oldText = readFileSync(new URL('../docs/ambs-integration/evidence/contract-1.4.0/openapi.yaml', import.meta.url));
 const OLD = parse(oldText.toString('utf8'));
-const NEW = parse(readFileSync(new URL('../docs/api/openapi.yaml', import.meta.url), 'utf8'));
+// 1.5.1 draft (2026-12-01): 1.5.0 is now kept byte for byte in evidence/contract-1.5.0 (SHA-256 checked below), so this
+// file keeps comparing the approved 1.5.0 with the approved 1.4.0, as it was written to. 1.5.1 against 1.5.0 is
+// tests/api-contract-1.5.1.test.ts.
+const NEW_SHA256 = '0104320bb957ace4c759437dca6f7a3efe6f451bcb0e609c85e6e11c442a9092';
+const newText = readFileSync(new URL('../docs/ambs-integration/evidence/contract-1.5.0/openapi.yaml', import.meta.url));
+const NEW = parse(newText.toString('utf8'));
 const METHODS = ['get', 'post', 'put', 'patch', 'delete'] as const;
 
 const at = (doc: any, ref: string) =>
@@ -43,6 +48,7 @@ const response = (doc: any, r: any) => (r?.$ref ? at(doc, r.$ref) : r);
 describe('1.5.0 against the approved 1.4.0: additions only', () => {
     it('compares with the approved 1.4.0, byte for byte', () => {
         expect(createHash('sha256').update(oldText).digest('hex')).toBe(APPROVED_SHA256);
+        expect(createHash('sha256').update(newText).digest('hex')).toBe(NEW_SHA256);
         expect(OLD.info.version).toBe('1.4.0');
         expect(NEW.info.version).toBe('1.5.0');
     });

@@ -1,0 +1,3925 @@
+openapi: 3.1.0
+info:
+  title: AMBS gateway API — company, membership, roles, invitations
+  version: 1.5.0
+  summary: APPROVED by the owner on 2026-11-21 (slices S1 and S2) and on 2026-11-26 (slice S3, my_grants, and the 1.3.1 and 1.4.0 additions). The owner approved the 1.5.0 additions on 2026-11-30. Contract first (launch plan item 8); screens build on its examples.
+  license:
+    name: Proprietary — private API of the AMBS platform
+    identifier: LicenseRef-AMBS-Proprietary
+  description: |
+    **APPROVED by the owner on 2026-11-21 (S1, version 1.0.0)**, after the round-4 review fix that separates a missing
+    context-generation header (400) from a stale one (409). **Version 1.1.0** carries the round-5 changes the owner
+    approved on 2026-11-21: per-company role ids in the examples, the operation-log fingerprint with the sent context
+    generation and a 24-hour retention, `self_revocation_denied`, and `my_permissions` in `GET /company`. Critical level (identity and tenant isolation). Placeholders stay
+    placeholders until their decision (Q2). Any change to this contract is a new version, reviewed again, and updated in the
+    backend repository too (launch plan item 8).
+
+    Scope: slice S1 of the backend plan — the current company, its memberships, the system roles and their permissions,
+    and invitations. Table shapes follow the backend architecture document
+    (`docs/architecture/AMBS_SaaS_Execution_Architecture_v2_1_AR.md`, lines 281–297, branch
+    `feature/commercial-phase1-subscriptions` at `402a784`). Rules follow `docs/ambs-integration/http-contract-draft.md`
+    (this repository); section numbers below (§) refer to it.
+
+    Rules that hold for every path:
+    - **The company is never taken from the request.** Every company-scoped path reads the tenant from the session context
+      (§3.2); no path accepts a `tenant_id` parameter. The only exception is choosing a company (`POST /session/tenant`),
+      where the browser proposes and the server checks the membership.
+    - **Every mutation is checked against `Origin`** (and `Sec-Fetch-Site` where present) and refused when it is not the
+      site's own origin (§4.3). `SameSite=Lax` is an extra layer, not a replacement.
+    - **Every mutation carries `X-AMBS-Context-Generation`**: the `context_generation` the page last received (§4.3, §4.6).
+      It holds no tenant id and grants no access. **Missing or malformed** → `400 context_generation_required` (a fault in
+      the page, not an old tab: shown as an error, never answered by reloading). **A valid value different from the
+      session's current one** → `409 tenant_changed`. Either way nothing is done. This stops an old tab acting on another
+      company.
+    - **Every response carries the session generations** (§3.3, §4.6): `session.generation` and `session.context_generation`
+      in the body, on success and on error.
+    - **Mutations carry `Idempotency-Key`** (§4.8). The same key with another body is `idempotency_key_reused` (422). The
+      operation log keeps the result only: never a `Set-Cookie`, a session id, a context token or any secret.
+    - **Errors** use one body (`ErrorBody`) with the codes of §3.3, plus six S1 codes *approved* on 2026-11-21.
+    - **401 never clears the session cookie**; only signing out does (§4.2, r9).
+    - **No amount** appears outside the S3 expense schemas (1.3.0), and there only as decimal text (`DecimalAmount`,
+      `Money`), never a JSON number. Every schema that carries money is marked `x-ambs-zone: F1`. **The client never
+      computes money:** totals and what remains to pay come from the server (`total_amount`, `outstanding_amount`).
+    - **A client ignores a response field it does not know** (tolerant reader). `additionalProperties: false` binds the
+      server, not the reader: a 1.3.0 field added to a response (such as `my_grants`) leaves a 1.2.0 client working.
+    - Responses are private: `Cache-Control: private, no-store` (§4.7).
+    - **Identifiers are opaque strings.** The backend stores UUIDs; clients must not parse them. Examples start with `SAMPLE`.
+
+    **S1 1.1.1 (*approved* 2026-11-21, D-3):** the examples use the backend's singular permission names (`project.read`,
+    not `projects.read`). Nothing else in S1 changed.
+
+    **S3 — expenses, and `my_grants` (version 1.3.0): APPROVED by the owner on 2026-11-26** (review round 10), with the
+    decisions recorded in `docs/proposals/s3-expenses-design.md`. `my_permissions` stays the list of codes it was in
+    1.2.0, unchanged (O-14, option A); the scope of each permission is in a new field beside it, `my_grants`. Every S3
+    operation carries `x-ambs-status: approved`. Everything marked *approved* above and below stays as approved.
+
+    **1.3.1 (owner decision 2026-11-26, review round 11, R-3):** a payment's `paid_on` may not be later than today in the
+    company's time zone, like `incurred_on` (O-12). A payment is money that has left; a planned payment is not recorded as
+    paid. Nothing else changed.
+
+    **1.4.0 (owner decision 2026-11-26, review round 12), additions only:**
+    - `my_membership_id` in `GET /company` (optional in the schema): the caller's membership in the current company, so a
+      screen can disable approving an expense the caller created before any click (R-4). Missing → the server decides.
+    - `GET /expense-suppliers` (R-5): the active suppliers of the company, four fields each, for choosing a supplier.
+    - `supplier` on an expense: the same four fields, kept on the expense even after the supplier is deactivated (R-5).
+    - `voided_by_membership_id` and `voided_at` on an expense (R-2).
+    - The order of checks on one expense is written down (R-2): see the `expenses` tag.
+
+    **1.5.0: APPROVED by the owner on 2026-11-30.**
+    Nothing below is approved until the owner approves this version; everything approved above stays as it is. Additions
+    only, for the two financial writes (`POST /expenses`, `POST /expenses/{expenseId}/payments`):
+    - `GET /expense-operations/lookup` (`x-ambs-status: approved`): the expense or payment a write recorded, found by its
+      original `Idempotency-Key`. It is how a write whose answer was lost is settled, within the 24-hour log and after it.
+    - The answer to a retry: `X-AMBS-Idempotent-Replay` (`log`, `durable`). After the 24-hour log expired, the same key and
+      request answer the original operation with the expense as it is now, and nothing is written.
+    - The operation-log rules the owner decided on 2026-11-29 (see `IdempotencyKey`): amounts compared by their exact
+      decimal value (22:30); a retry refused while the subscription is read-only (22:30); a refusal caused by the
+      caller's access evaluated again at every request (23:20); a refusal at `COMMIT` confirmed only on evidence that
+      the transaction rolled back (23:49).
+    - `429` and `503` written on the two writes (the server answers them; 1.4.0 left them out), and `x-ambs-codes` on
+      each error response: the codes it carries, machine-readable.
+    - **For clients:** a 4xx answer to a **retry** with a key already sent does not prove that nothing was recorded
+      (`403 subscription_read_only`, or `404` after a project assignment was withdrawn): the lookup tells. A 4xx answer to
+      the **first** sending of a key still means nothing was recorded. A 1.4.0 client, which never sends a key twice and
+      ignores headers it does not know, keeps working unchanged.
+
+    **S2 — clients, projects and assignments (version 1.2.0): APPROVED by the owner on 2026-11-21** (review round 8),
+    with the decisions recorded in `docs/proposals/s2-contract-design.md`. Every S2 operation carries
+    `x-ambs-status: approved` and names the permission it needs in `x-ambs-permission`. The S1 rules above hold for S2
+    unchanged. S2 adds: lists by page (`page`, `page_size`) and search (`q`); archiving instead of deleting; the same
+    `404 not_found` for a record of another company, outside the caller's scope, or unknown; no national assumption in
+    phone, tax number or currency; no amount and no contract (Q1: contracts after launch); a project points to one client
+    only. **Projects are filtered on the server by the scope of the caller's grant** (`company` or `assigned`, the values
+    of `Grant.scope` in S1): with `assigned`, only projects with an assignment of the caller's membership exist for the
+    caller, and any other project is `404 not_found`. Assignments have their own minimal paths. Archived clients and
+    projects can be restored. The mapping of the contract's values to the backend's columns (scope, archiving, ending an
+    assignment) is in the design document, with the backend migrations it needs before the S2 screens are wired.
+
+    Not in this version: signing in and signing out (blocked by Q2, the identity provider: placeholders only), creating a
+    company at sign-up and the free trial (Q2, Q4), accepting an invitation (needs the signed-in user, Q2), and custom roles
+    (*approved* D-API-1: system roles only at launch; custom roles are in `docs/after-launch.md`).
+servers:
+  - url: /api
+    description: The gateway behind the frontend server (same origin). Placeholder until Q5 decides where it runs.
+tags:
+  - name: session
+    description: The session and the choice of company. Sign-in and sign-out are placeholders until Q2.
+  - name: company
+    description: The current company, read from the session context.
+  - name: members
+    description: Memberships of the current company. Revoking takes effect from the member's next request.
+  - name: roles
+    description: The system roles and the permission catalogue. No custom roles at launch (D-API-1).
+  - name: invitations
+    description: Invitations to the current company. The token is never returned.
+  - name: clients
+    description: 'S2 (1.2.0, approved 2026-11-21): parties seen through their client role (ADR-008).'
+  - name: expenses
+    description: |
+      S3 (1.3.0, approved 2026-11-26): expenses of projects, their categories and their payments. ZONE-F1, money as decimal
+      text. Grants (system roles, a proposal for the backend's seed): owner — every expense permission, company scope;
+      accountant — `expense.read`, `expense.approve`, `expense.pay`, company scope; project manager — `expense.read`,
+      `expense.write`, assigned scope; site engineer — none (no financial access). No one approves an expense they
+      created, the owner included (`409 self_approval_denied`).
+      **Order of checks on one expense (1.4.0, R-2):** (1) no `expense.read` at all → `403 permission_denied`, whatever the
+      id and whatever the expense's state, so a role without financial access learns nothing; (2) the expense is of
+      another company, outside the caller's scope, or unknown → `404 not_found`; (3) the operation's own permission is
+      missing → `403 permission_denied`; (4) only then the state: `409 invalid_transition` and the other rule codes.
+  - name: reference
+    description: 'Reference data the screens need (1.3.0): global, the same for every company.'
+  - name: projects
+    description: 'S2 (1.2.0, approved 2026-11-21): projects, each with one client, and their assignments; no amount, no contract.'
+security:
+  - sessionCookie: []
+
+paths:
+  /session:
+    post:
+      tags: [session]
+      operationId: signIn
+      summary: PLACEHOLDER — sign in (blocked by Q2, identity provider)
+      description: Shape not defined until Q2 (ARCH-001) is decided. Rotates the session id on success (§4.9).
+      x-ambs-status: placeholder
+      security: []
+      responses:
+        '501':
+          $ref: '#/components/responses/NotDefined'
+    delete:
+      tags: [session]
+      operationId: signOut
+      summary: PLACEHOLDER — sign out (§4.4; final shape after Q2)
+      description: |
+        The only response that clears the session cookie. Its outcomes are designed in §4.4; the shape waits for Q2.
+        Sign-out will not require `X-AMBS-Context-Generation`: a stale tab must still be able to sign out.
+      x-ambs-status: placeholder
+      responses:
+        '501':
+          $ref: '#/components/responses/NotDefined'
+
+  /session/memberships:
+    get:
+      tags: [session]
+      operationId: listMyMemberships
+      summary: The signed-in user's active memberships, to choose a company
+      description: |
+        Works before a company is chosen. Lists only the caller's own active memberships; the user comes from the session,
+        never from the request. A revoked membership is not listed.
+      responses:
+        '200':
+          description: The caller's active memberships (may be empty)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [memberships, session]
+                properties:
+                  memberships:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/MyMembership'
+                  session:
+                    $ref: '#/components/schemas/SessionGenerations'
+              examples:
+                two:
+                  value:
+                    memberships:
+                      - tenant_id: SAMPLE-TENANT-A
+                        display_name: SAMPLE Company A
+                        role: { id: SAMPLE-ROLE-OWNER-A, name: owner, is_system: true }
+                      - tenant_id: SAMPLE-TENANT-B
+                        display_name: SAMPLE Company B
+                        role: { id: SAMPLE-ROLE-SITE-B, name: site_engineer, is_system: true }
+                    session: { generation: 1, context_generation: 0 }
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+
+  /session/tenant:
+    post:
+      tags: [session]
+      operationId: selectCompany
+      summary: Choose or switch the current company (§4.5, §4.9)
+      description: |
+        The browser proposes `tenant_id`; the server checks an active membership of the session's user. Success issues a
+        new context and rotates the session id (§4.9); the new id appears in the `Set-Cookie` of this response only.
+
+        **Refusal is the same whatever the reason:** a company that does not exist, one the user is not a member of, and
+        one whose membership was revoked all get `403 tenant_selection_denied` with the same body, so the response tells
+        nothing about which companies exist. A refusal changes neither the session nor the current company.
+
+        **Retrying with the same `Idempotency-Key`** (§4.8). The operation log is read before the context generation is
+        compared. It stores the result only, never a `Set-Cookie`, a session id or a context token,
+        so a retry never receives a cookie. What the browser gets:
+        - the original response was lost **before** its headers arrived: the browser still holds the old id, which after
+          rotation serves only sign-out for 60 seconds (§4.9) → `409 session_rotated`, no `Set-Cookie`, no result. The user
+          signs in again (the approved cost of cancelling cookie recovery, r7);
+        - the original response's headers arrived (the browser holds the new id) but its body was lost → `200` with the
+          stored result and the current generations, **no `Set-Cookie`**;
+        - the outcome is still unknown → `503 operation_outcome_unknown`; retry with the same key only;
+        - the original failed or was fenced → the same error code as the original, no `Set-Cookie`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [tenant_id]
+              properties:
+                tenant_id:
+                  $ref: '#/components/schemas/Id'
+            example: { tenant_id: SAMPLE-TENANT-A }
+      responses:
+        '200':
+          description: Company chosen. Only the first response carries the new session cookie (rotated id); a retry does not.
+          headers:
+            Set-Cookie:
+              $ref: '#/components/headers/SessionCookie'
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /company:
+    get:
+      tags: [company]
+      operationId: getCompany
+      summary: The current company (from the session context), with the caller's permissions in it
+      description: |
+        `my_permissions` lists the permissions the caller's role holds in the current company, read live like every check
+        (*approved* 2026-11-21). The interface uses it only to disable actions and say why; the server stays the judge and
+        refuses with `permission_denied` whatever the interface shows.
+        **`my_grants` (1.3.0, *approved* 2026-11-26, O-14 option A):** the same permissions, each with the widest scope
+        the role holds it with (`company` or `assigned`, as `Grant.scope`), so an action that needs the company scope
+        (creating a project, archiving) is disabled for an `assigned` grant. `my_permissions` is unchanged from 1.2.0 (the
+        codes alone), so a 1.2.0 client keeps reading it. A 1.3.0 server always sends `my_grants`; a client that finds it
+        missing (a 1.2.0 server) knows no scope, and treats every scoped action as not allowed — **never as `company`**.
+        Scope values in the backend: `company` ↔ `role_permissions.scope = 'tenant'`, `assigned` ↔ `'project'`
+        (S2-design D-12).
+        **`my_membership_id` (1.4.0, R-4):** the caller's membership in the current company (`tenant_memberships.id`), read
+        from the session context, never from the request. It changes with the company (each company has its own
+        membership). A screen compares it with an expense's `created_by_membership_id` to disable approving one's own
+        expense before the click; without it the screen leaves the decision to the server (`409 self_approval_denied`).
+      responses:
+        '200':
+          description: The current company and the caller's permissions in it
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyWithPermissionsResponse'
+              examples:
+                a:
+                  $ref: '#/components/examples/CompanyAWithPermissions'
+                projectManager:
+                  $ref: '#/components/examples/CompanyAWithPermissionsPM'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    patch:
+      tags: [company]
+      operationId: updateCompany
+      summary: Change the company's names or time zone; the base currency only until it is locked
+      description: |
+        Needs the permission `company.settings.write`. `base_currency_code` can change only while `currency_locked_at` is null
+        (ADR-003); after that the request is refused with `currency_locked`. `country_code` is not changed here.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CompanyUpdate'
+            example: { display_name: SAMPLE Company A, timezone: Asia/Dubai }
+      responses:
+        '200':
+          description: The company after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CompanyResponse'
+              examples:
+                a:
+                  $ref: '#/components/examples/CompanyA'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /members:
+    get:
+      tags: [members]
+      operationId: listMembers
+      summary: The memberships of the current company
+      description: Needs `members.read`. Revoked memberships are listed with their status, so the history stays visible.
+      parameters:
+        - name: status
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [active, revoked]
+      responses:
+        '200':
+          description: The memberships (may be empty)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [members, session]
+                properties:
+                  members:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Member'
+                  session:
+                    $ref: '#/components/schemas/SessionGenerations'
+              examples:
+                a:
+                  value:
+                    members:
+                      - id: SAMPLE-MEMBERSHIP-1
+                        user: { id: SAMPLE-USER-1, name: SAMPLE User 1, email: sample-user-1@example.invalid }
+                        role: { id: SAMPLE-ROLE-OWNER-A, name: owner, is_system: true }
+                        status: active
+                        joined_at: '2026-11-01T08:00:00Z'
+                        revoked_at: null
+                      - id: SAMPLE-MEMBERSHIP-4
+                        user: { id: SAMPLE-USER-4, name: SAMPLE User 4, email: sample-user-4@example.invalid }
+                        role: { id: SAMPLE-ROLE-SITE-A, name: site_engineer, is_system: true }
+                        status: revoked
+                        joined_at: '2026-11-02T08:00:00Z'
+                        revoked_at: '2026-11-20T10:30:00Z'
+                    session: { generation: 2, context_generation: 1 }
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /members/{membershipId}:
+    parameters:
+      - $ref: '#/components/parameters/MembershipId'
+    patch:
+      tags: [members]
+      operationId: changeMemberRole
+      summary: Give a member another system role
+      description: |
+        Needs `members.manage`. Refused with `last_owner` if it would leave the company without an active owner. The member's
+        open sessions keep working, but every request is checked against the new role from the next request on (the role is
+        read live, never from the session).
+        Roles are rows of each company (`roles` has `tenant_id`, `UNIQUE(tenant_id, name)`, architecture document §6.3), so
+        a system role has another id in every company. A `role_id` that is not a role of the current company, including a
+        role of another company, → `404 not_found`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [role_id]
+              properties:
+                role_id:
+                  $ref: '#/components/schemas/Id'
+            example: { role_id: SAMPLE-ROLE-PM-A }
+      responses:
+        '200':
+          description: The membership after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+    delete:
+      tags: [members]
+      operationId: revokeMember
+      summary: Revoke a membership — effective immediately (S1 acceptance)
+      description: |
+        Needs `members.manage`. Effective from the member's next request: the membership is read live (§1.1), so any context
+        of that member in this company stops working at once. Revoking an already revoked membership returns the same
+        result. Refused with `last_owner` for the last active owner, and with `409 self_revocation_denied` when a member revokes
+        their own membership here (*approved* 2026-11-21).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      responses:
+        '200':
+          description: The membership, now revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MemberResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /roles:
+    get:
+      tags: [roles]
+      operationId: listRoles
+      summary: The system roles of the current company and their permissions
+      description: Needs `members.read`. Only system roles exist at launch (D-API-1, approved 2026-11-21).
+      responses:
+        '200':
+          description: The roles
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [roles, session]
+                properties:
+                  roles:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/RoleWithPermissions'
+                  session:
+                    $ref: '#/components/schemas/SessionGenerations'
+              examples:
+                a:
+                  value:
+                    roles:
+                      - id: SAMPLE-ROLE-OWNER-A
+                        name: owner
+                        is_system: true
+                        permissions:
+                          - { code: members.manage, zone: O, scope: company }
+                          - { code: company.settings.write, zone: O, scope: company }
+                      - id: SAMPLE-ROLE-SITE-A
+                        name: site_engineer
+                        is_system: true
+                        permissions:
+                          - { code: project.read, zone: O, scope: assigned }
+                    session: { generation: 2, context_generation: 1 }
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /permissions:
+    get:
+      tags: [roles]
+      operationId: listPermissions
+      summary: The catalogue of permission codes (the same for every company)
+      responses:
+        '200':
+          description: The permission catalogue
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [permissions, session]
+                properties:
+                  permissions:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Permission'
+                  session:
+                    $ref: '#/components/schemas/SessionGenerations'
+              example:
+                permissions:
+                  - { code: members.manage, resource: members, action: manage, zone: O }
+                  - { code: project.read, resource: project, action: read, zone: O }
+                session: { generation: 2, context_generation: 1 }
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+
+  /invitations:
+    get:
+      tags: [invitations]
+      operationId: listInvitations
+      summary: The invitations of the current company
+      description: Needs `members.manage`. The invitation token is never returned, here or anywhere (stored as a hash only).
+      responses:
+        '200':
+          description: The invitations
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [invitations, session]
+                properties:
+                  invitations:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/Invitation'
+                  session:
+                    $ref: '#/components/schemas/SessionGenerations'
+              examples:
+                a:
+                  value:
+                    invitations:
+                      - id: SAMPLE-INVITATION-1
+                        email: sample-invitee-1@example.invalid
+                        role: { id: SAMPLE-ROLE-PM-A, name: project_manager, is_system: true }
+                        status: pending
+                        invited_by: SAMPLE-USER-1
+                        created_at: '2026-11-20T09:00:00Z'
+                        expires_at: '2026-11-27T09:00:00Z'
+                    session: { generation: 2, context_generation: 1 }
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+    post:
+      tags: [invitations]
+      operationId: createInvitation
+      summary: Invite someone to the current company with a system role
+      description: |
+        Needs `members.manage`. The token goes to the invitee by the notification channel (Q6) and never appears in a
+        response. Refused with `already_member` for an active member's email, and with `invitation_pending` when a pending
+        invitation for that email exists. An invitation is valid for **7 days** (*approved* 2026-11-21).
+        Roles are rows of each company (`roles` has `tenant_id`, `UNIQUE(tenant_id, name)`, architecture document §6.3), so
+        a system role has another id in every company. A `role_id` that is not a role of the current company, including a
+        role of another company, → `404 not_found`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [email, role_id]
+              properties:
+                email:
+                  type: string
+                  format: email
+                  maxLength: 254
+                role_id:
+                  $ref: '#/components/schemas/Id'
+            example: { email: sample-invitee-2@example.invalid, role_id: SAMPLE-ROLE-SITE-A }
+      responses:
+        '201':
+          description: The invitation (without its token)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+
+  /invitations/{invitationId}:
+    parameters:
+      - name: invitationId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/Id'
+    delete:
+      tags: [invitations]
+      operationId: revokeInvitation
+      summary: Withdraw a pending invitation
+      description: Needs `members.manage`. A withdrawn or accepted invitation returns its current state unchanged.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      responses:
+        '200':
+          description: The invitation, now withdrawn (or already accepted / expired)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InvitationResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /invitations/accept:
+    post:
+      tags: [invitations]
+      operationId: acceptInvitation
+      summary: PLACEHOLDER — accept an invitation (needs the signed-in user, blocked by Q2)
+      x-ambs-status: placeholder
+      responses:
+        '501':
+          $ref: '#/components/responses/NotDefined'
+
+  # ── S2 (1.2.0, approved 2026-11-21): clients, projects, assignments ──
+  /clients:
+    get:
+      tags: [clients]
+      operationId: listClients
+      x-ambs-status: approved
+      x-ambs-permission: party.client.read
+      summary: Clients of the current company — parties with an active or archived `client` role (ADR-008)
+      description: |
+        Needs `party.client.read`. With the `assigned` scope, only the clients of the caller's assigned projects are listed.
+        A party is one record per company (ADR-008 §5): a client of two companies is two unrelated records.
+      parameters:
+        - $ref: '#/components/parameters/SearchQuery'
+        - $ref: '#/components/parameters/StatusFilter'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: One page of clients (may be empty)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientListResponse'
+              examples:
+                a:
+                  $ref: '#/components/examples/ClientListA'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    post:
+      tags: [clients]
+      operationId: createClient
+      x-ambs-status: approved
+      x-ambs-permission: party.client.write
+      summary: Create a party with the `client` role
+      description: |
+        Needs `party.client.write` (company scope). Creates the party and its `client` role in one operation.
+        `party_code` is optional: left out or empty, the server generates one; it is unique in the company either way
+        (→ `409 code_taken`) (*approved* 2026-11-21, O-1). `country_code` (ISO 3166-1 alpha-2, from the `countries` reference,
+        else `400 invalid_request`) is the party's country (*approved* 2026-11-21, D-1): the tax registration number is read in
+        that country's terms. No national format is applied to it or to the phone numbers (see `PartyContactInput`).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClientCreate'
+            example:
+              name_en: SAMPLE Client 2
+              country_code: US
+              contacts: [{ contact_name: SAMPLE Contact 2, phone: '+15555550100', email: sample-contact-2@example.invalid, is_primary: true }]
+      responses:
+        '201':
+          description: The client created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /clients/{partyId}:
+    parameters:
+      - $ref: '#/components/parameters/PartyId'
+    get:
+      tags: [clients]
+      operationId: getClient
+      x-ambs-status: approved
+      x-ambs-permission: party.client.read
+      summary: One client
+      description: |
+        Needs `party.client.read`. A party of another company, a party without the `client` role, one outside the caller's
+        scope, and an unknown id all get the same `404 not_found`.
+      responses:
+        '200':
+          description: The client
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientResponse'
+              examples:
+                a:
+                  $ref: '#/components/examples/ClientA1'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    patch:
+      tags: [clients]
+      operationId: updateClient
+      x-ambs-status: approved
+      x-ambs-permission: party.client.write
+      summary: Change a client's names, tax registration number or contacts
+      description: |
+        Needs `party.client.write` (company scope). `contacts`, when sent, replaces the list. `party_code` does not change
+        here. An archived client is read-only → `409 client_archived`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ClientUpdate'
+            example: { name_ar: عميل تجريبي 1, tax_registration_no: SAMPLE-TAX-0001 }
+      responses:
+        '200':
+          description: The client after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /clients/{partyId}/archive:
+    parameters:
+      - $ref: '#/components/parameters/PartyId'
+    post:
+      tags: [clients]
+      operationId: archiveClient
+      x-ambs-status: approved
+      x-ambs-permission: party.client.write
+      summary: Archive a client — never delete
+      description: |
+        Needs `party.client.write` (company scope). Archiving is a status of the party's `client` role only: the party
+        record and its other roles stay as they are (*approved* 2026-11-21, O-4). Allowed while the client has active
+        projects: those projects go on; a new project for an archived client is refused with `409 client_archived`
+        (*approved* 2026-11-21, O-5). The client leaves the default list (`status=active`). Archiving an archived client
+        returns it unchanged.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      responses:
+        '200':
+          description: The client, archived
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /clients/{partyId}/restore:
+    parameters:
+      - $ref: '#/components/parameters/PartyId'
+    post:
+      tags: [clients]
+      operationId: restoreClient
+      x-ambs-status: approved
+      x-ambs-permission: party.client.write
+      summary: Restore an archived client (*approved* 2026-11-21, O-8)
+      description: |
+        Needs `party.client.write` (company scope). Sets the party's `client` role active again
+        (`party_roles.is_active = true`); new projects for it are allowed again. Restoring an active client returns it
+        unchanged. A party of another company, a party without the `client` role and an unknown id are `404 not_found`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      responses:
+        '200':
+          description: The client, active again
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ClientResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /projects:
+    get:
+      tags: [projects]
+      operationId: listProjects
+      x-ambs-status: approved
+      x-ambs-permission: project.read
+      summary: Projects of the current company the caller may see
+      description: |
+        Needs `project.read`. **Filtered on the server by the scope of the grant**: with `company`, every project of the
+        company; with `assigned`, only the projects with an assignment of the caller's membership (`project_assignments`,
+        matrix layer 2). A site engineer never sees a project they are not assigned to (S2 acceptance). The filter is the
+        server's, never a parameter: the page cannot widen it. A project outside the scope is never listed, and reading it
+        by id is `404 not_found`. `item_count` counts the visible projects only.
+        A project carries no amount and no contract (`projects` holds no financial column; contracts come after launch, Q1).
+      parameters:
+        - $ref: '#/components/parameters/SearchQuery'
+        - $ref: '#/components/parameters/StatusFilter'
+        - name: client_party_id
+          in: query
+          required: false
+          description: Only the projects of this client. A client the caller cannot see gives an empty page, not an error.
+          schema:
+            $ref: '#/components/schemas/Id'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: One page of projects (may be empty)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectListResponse'
+              examples:
+                a:
+                  $ref: '#/components/examples/ProjectListA'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    post:
+      tags: [projects]
+      operationId: createProject
+      x-ambs-status: approved
+      x-ambs-permission: project.write
+      summary: Create a project for one client
+      description: |
+        Needs `project.write` (company scope). `client_party_id` must be a party of the current company with the `client`
+        role → otherwise `404 not_found` (another company's party, a party without that role and an unknown id answer the
+        same). An archived client gets no new project → `409 client_archived` (*approved* 2026-11-21, O-5). `project_code` is
+        optional: left out or empty, the server generates one; it is unique in the company either way → `409 code_taken`
+        (*approved* 2026-11-21, O-1). Two projects of one client stay two projects; nothing merges them (S2 acceptance).
+        `currency_code` is required and has no default in the contract (ISO 4217, an active currency of the `currencies`
+        reference, else `400 invalid_request`); the screen pre-fills it with the company's `base_currency_code`, and the
+        user may change it (*approved* 2026-11-21, O-3). `start_date <= end_date` when both are set.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectCreate'
+            example:
+              client_party_id: SAMPLE-PARTY-B-1
+              name: SAMPLE Project B2
+              start_date: '2026-12-01'
+              currency_code: SAR
+      responses:
+        '201':
+          description: The project created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectResponse'
+              examples:
+                b:
+                  $ref: '#/components/examples/ProjectB1'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /projects/{projectId}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [projects]
+      operationId: getProject
+      x-ambs-status: approved
+      x-ambs-permission: project.read
+      summary: One project
+      description: |
+        Needs `project.read`. **Filtered on the server by the scope of the grant**, as the list:
+        a project of another company, a project outside the caller's scope (not assigned, with the `assigned` scope),
+        and an unknown id all get the same `404 not_found`.
+      responses:
+        '200':
+          description: The project
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    patch:
+      tags: [projects]
+      operationId: updateProject
+      x-ambs-status: approved
+      x-ambs-permission: project.write
+      summary: Change a project's name or dates
+      description: |
+        Needs `project.write`. **Filtered on the server by the scope of the grant**: with the `assigned` scope, a project
+        outside the caller's assignments is `404 not_found`, as when reading it. The client, the code and the currency do
+        not change here (S2-design O-7). An archived project is read-only → `409 project_archived`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProjectUpdate'
+            example: { name: SAMPLE Project A1 (phase 2), end_date: '2027-06-30' }
+      responses:
+        '200':
+          description: The project after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /projects/{projectId}/archive:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      tags: [projects]
+      operationId: archiveProject
+      x-ambs-status: approved
+      x-ambs-permission: project.write
+      summary: Archive a project — never delete
+      description: |
+        Needs `project.write` with the company scope (an assigned-scope grant does not archive).
+        **Filtered on the server by the scope of the grant**: a project outside the caller's scope is `404 not_found`.
+        The record stays with its history. Archiving an archived project returns it unchanged.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      responses:
+        '200':
+          description: The project, archived
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /projects/{projectId}/restore:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    post:
+      tags: [projects]
+      operationId: restoreProject
+      x-ambs-status: approved
+      x-ambs-permission: project.write
+      summary: Restore an archived project (*approved* 2026-11-21, O-8)
+      description: |
+        Needs `project.write` with the company scope, as archiving. **Filtered on the server by the scope of the grant**:
+        a project outside the caller's scope is `404 not_found`. Restoring an active project returns it unchanged.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      responses:
+        '200':
+          description: The project, active again
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProjectResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /projects/{projectId}/assignments:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+    get:
+      tags: [projects]
+      operationId: listProjectAssignments
+      x-ambs-status: approved
+      x-ambs-permission: project.assign
+      summary: Who is assigned to a project (`project_assignments`, §6.5)
+      description: |
+        Needs `project.assign` (*approved* 2026-11-21, D-14). **Filtered on the server by the scope of the grant**:
+        a project of another company, a project outside the caller's scope, and an unknown id all get
+        the same `404 not_found`. An assignment points to a membership, not to a global user; it falls with the
+        membership (§6.5), so assignments of revoked memberships are not listed and grant nothing.
+      responses:
+        '200':
+          description: The assignments of the project (may be empty)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssignmentListResponse'
+              examples:
+                a:
+                  $ref: '#/components/examples/AssignmentListA'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    post:
+      tags: [projects]
+      operationId: createProjectAssignment
+      x-ambs-status: approved
+      x-ambs-permission: project.assign
+      summary: Assign a member of the current company to a project
+      description: |
+        Needs `project.assign` (*approved* 2026-11-21, D-14). **Filtered on the server by the scope of the grant**: a project outside it is
+        `404 not_found`. `membership_id` must be an active membership of the current company → otherwise `404 not_found`
+        (another company's membership, a revoked one and an unknown id answer the same). One assignment per membership and
+        project (`UNIQUE(tenant_id, project_id, membership_id)`) → `409 already_assigned`. An archived project
+        takes no new assignment → `409 project_archived`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AssignmentCreate'
+            example: { membership_id: SAMPLE-MEMBERSHIP-5 }
+      responses:
+        '201':
+          description: The assignment created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssignmentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /projects/{projectId}/assignments/{assignmentId}:
+    parameters:
+      - $ref: '#/components/parameters/ProjectId'
+      - $ref: '#/components/parameters/AssignmentId'
+    delete:
+      tags: [projects]
+      operationId: deleteProjectAssignment
+      x-ambs-status: approved
+      x-ambs-permission: project.assign
+      summary: End an assignment
+      description: |
+        Needs `project.assign` (*approved* 2026-11-21, D-14). **Filtered on the server by the scope of the grant**: a project outside it, an
+        assignment of another project or company, and an unknown id all get the same `404 not_found`. Effective from the
+        member's next request: the project leaves their list when their scope is `assigned`. An assignment is a link, not
+        a business record, so it ends rather than being archived: the backend sets `ended_at` and keeps the row
+        (*approved* 2026-11-21, D-13; a new backend migration adds the column). Ended assignments are not listed and grant
+        nothing. Ending an ended assignment is `404 not_found`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      responses:
+        '200':
+          description: The assignment that ended
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AssignmentResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /currencies:
+    get:
+      tags: [reference]
+      operationId: listCurrencies
+      x-ambs-status: approved
+      summary: The currency reference list, with the decimals each currency is entered and shown with (O-13)
+      description: |
+        The backend's `currencies` (global reference data, no company; ADR-003). Needs a session, no permission, like
+        `GET /permissions`. A screen takes a currency's `decimals` from here, never from a list of its own. Only active
+        currencies are listed. The list follows the code, in no national order.
+      responses:
+        '200':
+          description: The active currencies
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CurrencyListResponse'
+              example:
+                currencies:
+                  - { currency_code: AED, decimals: 2, name_ar: درهم إماراتي, name_en: UAE Dirham }
+                  - { currency_code: KWD, decimals: 3, name_ar: دينار كويتي, name_en: Kuwaiti Dinar }
+                  - { currency_code: USD, decimals: 2, name_ar: دولار أمريكي, name_en: US Dollar }
+                session: { generation: 2, context_generation: 1 }
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+
+  # ── S3 expenses (1.3.0, approved 2026-11-26). Critical level: money. Fields as backend ERD EXPENSES / architecture §6.8 ──
+  /expense-categories:
+    get:
+      tags: [expenses]
+      operationId: listExpenseCategories
+      x-ambs-status: approved
+      x-ambs-permission: expense.read
+      summary: Expense categories of the current company (`expense_categories`, §6.8)
+      description: Needs `expense.read`. Inactive categories are listed with `active = false` and take no new expense.
+      responses:
+        '200':
+          description: The categories (may be empty)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseCategoryListResponse'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    post:
+      tags: [expenses]
+      operationId: createExpenseCategory
+      x-ambs-status: approved
+      x-ambs-permission: expense.category.write
+      summary: Add an expense category
+      description: Needs `expense.category.write` (company scope). The name is unique in the company (`UNIQUE(tenant_id, name)`) → `409 code_taken`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpenseCategoryCreate'
+            example: { name: SAMPLE Site services }
+      responses:
+        '201':
+          description: The category created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseCategoryResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /expense-categories/{categoryId}:
+    parameters:
+      - $ref: '#/components/parameters/CategoryId'
+    patch:
+      tags: [expenses]
+      operationId: updateExpenseCategory
+      x-ambs-status: approved
+      x-ambs-permission: expense.category.write
+      summary: Rename a category, or make it inactive or active again — never delete
+      description: |
+        Needs `expense.category.write` (company scope). A category of another company or an unknown id is `404 not_found`.
+        Making a category inactive keeps its expenses as they are; it only refuses new ones (`409 category_inactive`).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpenseCategoryUpdate'
+            example: { active: false }
+      responses:
+        '200':
+          description: The category after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseCategoryResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /expense-suppliers:
+    get:
+      tags: [expenses]
+      operationId: listExpenseSuppliers
+      x-ambs-status: approved
+      x-ambs-permission: expense.write
+      summary: Choose a supplier for an expense (1.4.0, R-5) — four fields, never an amount
+      description: |
+        Needs `expense.write` (any scope): who records expenses chooses their supplier. Lists the parties of the current
+        company whose `supplier` role is active (ADR-008), **from the whole company**, so a project manager can record the
+        first expense of a supplier never used on their projects; creating the expense stays limited to the caller's
+        projects (`createExpense`). Each item carries `id`, `party_code`, `name_ar` and `name_en` only: no tax number, no
+        contact, and never an amount (what is owed to a supplier, its expenses or payments are ZONE-F1 data outside this
+        list). A deactivated supplier is not listed (it takes no new expense, `409 supplier_inactive`), and stays named on
+        the expenses that already carry it (`Expense.supplier`). Full supplier management is after launch.
+      parameters:
+        - $ref: '#/components/parameters/SearchQuery'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: One page of active suppliers (may be empty)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseSupplierListResponse'
+              example:
+                suppliers:
+                  - { id: SAMPLE-PARTY-A-1, party_code: SAMPLE-C-0001, name_ar: عميل تجريبي 1, name_en: SAMPLE Client 1 }
+                  - { id: SAMPLE-PARTY-A-4, party_code: SAMPLE-S-0004, name_ar: مورد تجريبي 4, name_en: SAMPLE Supplier 4 }
+                page: { number: 1, size: 25, item_count: 2 }
+                session: { generation: 2, context_generation: 1 }
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+
+  /expenses:
+    get:
+      tags: [expenses]
+      operationId: listExpenses
+      x-ambs-status: approved
+      x-ambs-permission: expense.read
+      summary: Expenses of the current company the caller may see
+      description: |
+        Needs `expense.read`. **Filtered on the server by the scope of the grant**: with `company`, every expense of the
+        company; with `assigned`, only the expenses of the projects with an assignment of the caller's membership. An
+        expense outside the scope is never listed, and reading it by id is `404 not_found`. `item_count` counts the visible
+        expenses only. Amounts are never summed across currencies here (ADR-003 §9): each expense carries its own currency.
+        **Subscription (backend C15, a candidate, not runtime-validated):** while the company's subscription is expired,
+        expenses stay readable and every change is refused with `403 subscription_read_only`; while it is suspended,
+        expenses are hidden (the list is empty, an id is `404 not_found`) and every change is refused the same way. This
+        contract describes C15 and changes nothing in it (C15, C16 are not touched).
+      parameters:
+        - name: project_id
+          in: query
+          required: false
+          description: Only this project's expenses. A project the caller cannot see gives an empty page, not an error.
+          schema:
+            $ref: '#/components/schemas/Id'
+        - name: approval_status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ExpenseApprovalStatus'
+        - name: settlement_status
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ExpenseSettlementStatus'
+        - name: category_id
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/Id'
+        - name: incurred_from
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        - name: incurred_to
+          in: query
+          required: false
+          schema:
+            type: string
+            format: date
+        - $ref: '#/components/parameters/SearchQuery'
+        - $ref: '#/components/parameters/Page'
+        - $ref: '#/components/parameters/PageSize'
+      responses:
+        '200':
+          description: One page of expenses (may be empty)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseListResponse'
+              examples:
+                a:
+                  $ref: '#/components/examples/ExpenseListA'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    post:
+      tags: [expenses]
+      operationId: createExpense
+      x-ambs-status: approved
+      x-ambs-permission: expense.write
+      summary: Record an expense of a project, as a draft
+      description: |
+        Needs `expense.write`. **Filtered on the server by the scope of the grant**: `project_id` must be a project the
+        caller may write expenses for; a project of another company, outside the scope, or unknown is `404 not_found`. An
+        archived project takes no new expense → `409 project_archived`.
+        **Money:** `amount` and `tax_amount` are decimal text, never a number, with no more decimals than the currency's
+        `decimals` (`currencies`, ADR-003), else `400 invalid_request`; nothing is rounded. `currency_code` is required and
+        has no default: it must be the project's currency → otherwise `409 currency_mismatch` (no currency conversion at
+        launch). `tax_amount` is the tax the user enters, if any; no rate is assumed or computed here.
+        `category_id` must be an active category of the company (`404` / `409 category_inactive`). `supplier_party_id`,
+        when set, must be a party of the company with the `supplier` role (`404`) that is active (`409 supplier_inactive`,
+        ADR-008: the role is never added automatically). The expense starts as `draft`, `unpaid`.
+        **Date (O-12):** `incurred_on` may not be later than today **in the company's time zone** (`company.timezone`, an
+        IANA zone such as `Asia/Dubai`), taken when the server receives the request: today is accepted, tomorrow is
+        `400 invalid_request`. The browser's clock and zone are never used.
+        **Author (O-2):** the server records the caller's membership as `created_by_membership_id`; it is never taken from
+        the request.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpenseCreate'
+            example:
+              project_id: SAMPLE-PROJECT-A-1
+              category_id: SAMPLE-EXPCAT-A-1
+              supplier_party_id: SAMPLE-PARTY-A-1
+              amount: '1250.00'
+              tax_amount: '87.50'
+              currency_code: AED
+              incurred_on: '2026-11-18'
+              description: SAMPLE cement delivery
+      responses:
+        '201':
+          description: |
+            The expense created, as a draft. **1.5.0:** a retry with the same `Idempotency-Key` and request answers the
+            same operation, 201 again, with `X-AMBS-Idempotent-Replay`: `log` (the stored answer, within 24 hours) or
+            `durable` (after the log expired: the original expense found by the durable key, as it is now). Nothing is
+            written. The header is absent on the first execution.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+            X-AMBS-Idempotent-Replay:
+              $ref: '#/components/headers/IdempotentReplay'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseResponse'
+              examples:
+                created:
+                  $ref: '#/components/examples/ExpenseA4Created'
+                durable_replay:
+                  $ref: '#/components/examples/ExpenseA4LaterReplay'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /expenses/{expenseId}:
+    parameters:
+      - $ref: '#/components/parameters/ExpenseId'
+    get:
+      tags: [expenses]
+      operationId: getExpense
+      x-ambs-status: approved
+      x-ambs-permission: expense.read
+      summary: One expense
+      description: |
+        Needs `expense.read`. **Filtered on the server by the scope of the grant**: an expense of another company, one
+        outside the caller's scope (its project not assigned, with the `assigned` scope), and an unknown id all get
+        the same `404 not_found`.
+      responses:
+        '200':
+          description: The expense
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseResponse'
+              examples:
+                a:
+                  $ref: '#/components/examples/ExpenseA1'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    patch:
+      tags: [expenses]
+      operationId: updateExpense
+      x-ambs-status: approved
+      x-ambs-permission: expense.write
+      summary: Change a draft or rejected expense
+      description: |
+        Needs `expense.write`. **Filtered on the server by the scope of the grant**: outside it is `404 not_found`. Only
+        a `draft` or `rejected` expense changes; any other → `409 expense_not_editable` (an approved expense is never
+        edited or deleted). The money rules of `createExpense` apply; `currency_code` must come with `amount` or
+        `tax_amount`. The project does not change here. The date rule of `createExpense` applies to `incurred_on` (O-12).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpenseUpdate'
+            example: { amount: '1300.00', currency_code: AED, description: SAMPLE cement delivery (corrected) }
+      responses:
+        '200':
+          description: The expense after the change
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /expenses/{expenseId}/submit:
+    parameters:
+      - $ref: '#/components/parameters/ExpenseId'
+    post:
+      tags: [expenses]
+      operationId: submitExpense
+      x-ambs-status: approved
+      x-ambs-permission: expense.write
+      summary: Submit a draft or rejected expense for approval
+      description: |
+        Needs `expense.write`. **Filtered on the server by the scope of the grant**: outside it is `404 not_found`.
+        Moves `draft` or `rejected` to `submitted`; any other state → `409 invalid_transition`.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      responses:
+        '200':
+          description: The expense after the transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /expenses/{expenseId}/approve:
+    parameters:
+      - $ref: '#/components/parameters/ExpenseId'
+    post:
+      tags: [expenses]
+      operationId: approveExpense
+      x-ambs-status: approved
+      x-ambs-permission: expense.approve
+      summary: Approve a submitted expense
+      description: |
+        Needs `expense.approve`. **Filtered on the server by the scope of the grant**: outside it is `404 not_found`.
+        Moves `submitted` to `approved`; any other state → `409 invalid_transition`. Approved is not paid: `settlement_status`
+        stays as it is (ERD: "approved is NOT paid").
+        **No self-approval (O-2):** a caller whose membership created the expense (`created_by_membership_id`) cannot
+        approve it, whatever their role and scope — **the owner included** → `409 self_approval_denied`. Another holder
+        of `expense.approve` approves it (example: the accountant approves an expense the owner created, `ExpenseA1`).
+        The server records `approved_by_membership_id` and `approved_at`; neither comes from the request.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      responses:
+        '200':
+          description: The expense after the transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /expenses/{expenseId}/reject:
+    parameters:
+      - $ref: '#/components/parameters/ExpenseId'
+    post:
+      tags: [expenses]
+      operationId: rejectExpense
+      x-ambs-status: approved
+      x-ambs-permission: expense.approve
+      summary: Reject a submitted expense, with a reason
+      description: |
+        Needs `expense.approve`. **Filtered on the server by the scope of the grant**: outside it is `404 not_found`.
+        Moves `submitted` to `rejected` (the author may change it and submit again); any other state → `409 invalid_transition`.
+        `reason` is required.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpenseReason'
+            example: { reason: SAMPLE reason }
+      responses:
+        '200':
+          description: The expense after the transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /expenses/{expenseId}/cancel:
+    parameters:
+      - $ref: '#/components/parameters/ExpenseId'
+    post:
+      tags: [expenses]
+      operationId: cancelExpense
+      x-ambs-status: approved
+      x-ambs-permission: expense.write
+      summary: Cancel an expense that is not approved
+      description: |
+        Needs `expense.write`. **Filtered on the server by the scope of the grant**: outside it is `404 not_found`.
+        Moves `draft`, `submitted` or `rejected` to `cancelled` (final; the record stays). An approved expense is not
+        cancelled → `409 invalid_transition` (see `void`).
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpenseReason'
+            example: { reason: SAMPLE reason }
+      responses:
+        '200':
+          description: The expense after the transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /expenses/{expenseId}/void:
+    parameters:
+      - $ref: '#/components/parameters/ExpenseId'
+    post:
+      tags: [expenses]
+      operationId: voidExpense
+      x-ambs-status: approved
+      x-ambs-permission: expense.approve
+      summary: Void an approved, unpaid expense, with a reason — never delete
+      description: |
+        Needs `expense.approve`. **Filtered on the server by the scope of the grant**: outside it is `404 not_found`.
+        Moves `approved` to `voided` (final; the record stays, with its reason, for audit). Financial deletion is not
+        allowed (§6.8: "البديل إلغاء/عكس بأثر تدقيقي"); the correction is a void and, if needed, a new expense. An expense
+        with any payment → `409 expense_paid` (S3-design O-5). Any other state → `409 invalid_transition`.
+        **Who (1.4.0, R-2):** any holder of `expense.approve`, the owner included, also on an expense the owner created
+        and another member approved; self-approval is refused on `approve` only. The server records
+        `voided_by_membership_id` and `voided_at`; neither comes from the request.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpenseReason'
+            example: { reason: SAMPLE reason }
+      responses:
+        '200':
+          description: The expense after the transition
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+
+  /expenses/{expenseId}/payments:
+    parameters:
+      - $ref: '#/components/parameters/ExpenseId'
+    get:
+      tags: [expenses]
+      operationId: listExpensePayments
+      x-ambs-status: approved
+      x-ambs-permission: expense.read
+      summary: The payments of one expense, oldest first (O-6)
+      description: |
+        Needs `expense.read`. **Filtered on the server by the scope of the grant**: an expense of another company, outside
+        the caller's scope, or unknown is `404 not_found`. Every payment recorded, each with its own date and the
+        membership that recorded it; none is ever changed or deleted (a payment reversal is a later, separate action).
+      responses:
+        '200':
+          description: The payments (may be empty)
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpensePaymentListResponse'
+              examples:
+                a:
+                  $ref: '#/components/examples/ExpensePaymentsA1'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+    post:
+      tags: [expenses]
+      operationId: recordExpensePayment
+      x-ambs-status: approved
+      x-ambs-permission: expense.pay
+      summary: Record a payment of an approved expense (L3, cash out)
+      description: |
+        Needs `expense.pay`. **Filtered on the server by the scope of the grant**: outside it is `404 not_found`. Only an
+        `approved` expense is paid → otherwise `409 invalid_transition`. `amount` is decimal text in the expense's
+        currency (`currency_code` required, equal to the expense's → `409 currency_mismatch`; no conversion). The payments
+        so far plus this one may not exceed `total_amount` → `409 overpayment`, checked inside one transaction. Each
+        payment is its own row (`expense_payments`, O-6), kept with its date and who recorded it; the expense's
+        `paid_amount` is their sum, `paid_on` the latest date, `outstanding_amount` = `total_amount` − `paid_amount`, and
+        `settlement_status` follows: `partially_paid`, then `paid` when nothing is outstanding. A retry with the same
+        `Idempotency-Key` records nothing twice (§4.8; ADR-012: every financial write carries an idempotency key).
+        **Date (R-3, 1.3.1):** `paid_on` may not be later than today **in the company's time zone** (`company.timezone`),
+        taken when the server receives the request: today is accepted, tomorrow is `400 invalid_request`. A payment that is
+        planned, not made, is not recorded here.
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/ContextGeneration'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpensePayment'
+            example: { amount: '500.00', currency_code: AED, paid_on: '2026-11-20' }
+      responses:
+        '200':
+          description: |
+            The expense with the payment counted. **1.5.0:** a retry with the same `Idempotency-Key` and request
+            answers the same payment, 200 again, with `X-AMBS-Idempotent-Replay`: `log` (the stored answer, within 24
+            hours) or `durable` (after the log expired: the expense as it is now, the payment counted once). No second
+            payment, no balance change, no audit line. The header is absent on the first execution.
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+            X-AMBS-Idempotent-Replay:
+              $ref: '#/components/headers/IdempotentReplay'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseResponse'
+              examples:
+                recorded:
+                  $ref: '#/components/examples/ExpenseA1'
+                durable_replay:
+                  $ref: '#/components/examples/ExpenseA1LaterReplay'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '422':
+          $ref: '#/components/responses/IdempotencyKeyReused'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /expense-operations/lookup:
+    get:
+      tags: [expenses]
+      operationId: lookupExpenseOperation
+      x-ambs-status: approved
+      x-ambs-permission: expense.read
+      summary: The expense or payment a financial write recorded, found by its Idempotency-Key (1.5.0)
+      description: |
+        **1.5.0.** Needs `expense.read` (none → `403 permission_denied`, whatever the key). Reads the
+        durable record of the key sent in `Idempotency-Key`: the operation a `POST /expenses` or
+        `POST /expenses/{expenseId}/payments` recorded under it, and its ids. The company and the membership come from the
+        session (§3.2); the key is looked up among the caller's own keys in the current company only. Nothing is created,
+        reserved or sent; asking again is harmless.
+        **Checked as they are now, at every request** (owner 2026-11-29 23:20): the membership (`403 membership_revoked`),
+        the permission, the project assignment or scope, and the subscription. While the subscription is expired the
+        entitled member still reads his operation (owner 2026-11-29); while it is suspended expenses are hidden (`404`).
+        **One answer, `404 not_found`, with no hint which**, for: a key never used, a key of another member or company, a
+        request not committed yet (it may still be in progress), and an operation outside the caller's scope now. So a
+        `404` is never proof that nothing was recorded: the client keeps the attempt undecided, may ask again, and never
+        starts a new key for the same action because of it.
+        The answer carries ids only; the expense itself is read with `GET /expenses/{expenseId}` (its own checks apply).
+        **What the accountant sees** is written step by step in `x-ambs-scenarios` below, each step pointing to an example
+        of this contract: a lost confirmation, a subscription that expired after the payment, and a project assignment
+        withdrawn then restored.
+      x-ambs-scenarios:
+        - id: lost-confirmation
+          title: The payment is recorded, but its confirmation never reaches the page
+          steps:
+            - request: POST /expenses/{expenseId}/payments, first sending of key K
+              operation: recordExpensePayment
+              answer:
+                status: 503
+                response: '#/components/responses/Unavailable'
+                body:
+                  error: { code: operation_outcome_unknown, message: 'We could not confirm the result; check it with the same request key' }
+                  session: { generation: 2, context_generation: 1 }
+              sees: >-
+                "We could not confirm the result; check it." The amount is not shown as paid and the form is not sent
+                again. (The same holds when no answer arrives at all.)
+            - request: GET /expense-operations/lookup with Idempotency-Key K
+              operation: lookupExpenseOperation
+              answer: { status: 200, response: '#/paths/~1expense-operations~1lookup/get/responses/200', example: payment }
+              sees: >-
+                "Payment recorded", with the payment's id and a link to the expense. One payment, the balance moved once.
+            - request: the same POST, key K, same body (optional)
+              operation: recordExpensePayment
+              answer: { status: 200, response: '#/paths/~1expenses~1{expenseId}~1payments/post/responses/200', example: durable_replay, replay: durable }
+              sees: >-
+                The expense as it is now, with this payment counted once; `log` within 24 hours, `durable` after. Never a
+                second payment.
+        - id: subscription-expired
+          title: The subscription expired after the payment was recorded, its answer still in the 24-hour log
+          steps:
+            - request: the same POST, key K, same body
+              operation: recordExpensePayment
+              answer:
+                status: 403
+                response: '#/components/responses/Forbidden'
+                body:
+                  error: { code: subscription_read_only, message: The subscription allows reading only }
+                  session: { generation: 2, context_generation: 1 }
+              sees: >-
+                "The subscription allows reading only." Nothing is written and this refusal is not kept: it does not say
+                the payment was not recorded.
+            - request: GET /expense-operations/lookup with Idempotency-Key K
+              operation: lookupExpenseOperation
+              answer: { status: 200, response: '#/paths/~1expense-operations~1lookup/get/responses/200', example: payment }
+              sees: >-
+                "Payment recorded" with the original ids (an expired subscription still lets the entitled member read
+                his operation; a suspended one answers 404).
+            - request: the same POST after the subscription is renewed
+              operation: recordExpensePayment
+              answer: { status: 200, response: '#/paths/~1expenses~1{expenseId}~1payments/post/responses/200', example: durable_replay, replay: durable }
+              sees: The original payment, counted once; nothing new.
+        - id: assignment-withdrawn-then-restored
+          title: The accountant's project assignment is withdrawn, then restored
+          steps:
+            - request: GET /expense-operations/lookup with Idempotency-Key K
+              operation: lookupExpenseOperation
+              answer:
+                status: 404
+                response: '#/components/responses/NotFound'
+                body:
+                  error: { code: not_found, message: Item not found }
+                  session: { generation: 2, context_generation: 1 }
+              sees: >-
+                "Not found." No hint whether it exists; the attempt stays undecided and no new key is started.
+            - request: the same POST, key K, same body
+              operation: recordExpensePayment
+              answer:
+                status: 404
+                response: '#/components/responses/NotFound'
+                body:
+                  error: { code: not_found, message: Item not found }
+                  session: { generation: 2, context_generation: 1 }
+              sees: >-
+                "Not found." Nothing is written, and this refusal is not kept: it is evaluated again at the next request.
+            - request: GET /expense-operations/lookup after the assignment is restored
+              operation: lookupExpenseOperation
+              answer: { status: 200, response: '#/paths/~1expense-operations~1lookup/get/responses/200', example: payment }
+              sees: '"Payment recorded" with the original ids, at once: no 24-hour wait because of the earlier refusal.'
+            - request: the same POST after the assignment is restored
+              operation: recordExpensePayment
+              answer: { status: 200, response: '#/paths/~1expenses~1{expenseId}~1payments/post/responses/200', example: durable_replay, replay: durable }
+              sees: The original payment, counted once (`log` within 24 hours of the first answer, `durable` after).
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: |
+            The key of the original `POST /expenses` or `POST /expenses/{expenseId}/payments` (16 to 128 characters). In a
+            header, so that it never appears in a URL. Missing or out of bounds → `400 invalid_request`.
+          schema:
+            type: string
+            minLength: 16
+            maxLength: 128
+          example: SAMPLE-IDEMPOTENCY-0001-abcdef
+      responses:
+        '200':
+          description: The operation recorded under this key, with its ids
+          headers:
+            Cache-Control:
+              $ref: '#/components/headers/PrivateNoStore'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExpenseOperationResponse'
+              examples:
+                payment:
+                  $ref: '#/components/examples/ExpenseOperationPaymentA1'
+                expense:
+                  $ref: '#/components/examples/ExpenseOperationCreateA4'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '429':
+          $ref: '#/components/responses/RateLimited'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+components:
+  securitySchemes:
+    sessionCookie:
+      type: apiKey
+      in: cookie
+      name: __Host-ambs_session
+      description: |
+        Opaque session id (§4.2): `Secure; HttpOnly; Path=/; SameSite=Lax`, no `Domain`. Name *approved* 2026-11-21. The
+        cookie never holds an AMBS context token or an identity field.
+
+  parameters:
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: |
+        One key per user action (§4.8). The operation log is scoped to the user and kept for 24 hours (*approved*
+        2026-11-21). Its fingerprint is the method, the path, the body and the value of `X-AMBS-Context-Generation` sent.
+        The log is read **before** the context generation is compared, so retrying a company choice whose response was
+        lost gets the stored result. The same key with another fingerprint (another request, or the same request from
+        another context) → `422 idempotency_key_reused`. A replay returns the stored result only, never a stored cookie.
+
+        **1.5.0, for the two financial writes (owner decisions of 2026-11-29):**
+        - `amount` and `tax_amount` count by their exact decimal value in the fingerprint, in the 24-hour log as in the
+          durable key: `250.5` and `250.50` are one request, `250.51` another; a tax left out is not `0` (22:30).
+        - A retry is judged as the change it is, now: while the subscription is read-only it is refused
+          `403 subscription_read_only`, even when its answer is still in the log (22:30).
+        - What the log keeps follows the reason of a refusal, not its code. A refusal caused by the request itself (invalid
+          input, a rule, a reference that does not exist) is kept 24 hours and replayed with its code. A refusal caused by
+          the caller's access now (membership, permission, project assignment, subscription) is never kept: it is
+          evaluated again at every request. Access coming back sends nothing by itself; an operation already recorded
+          answers with its original record; one refused before it was recorded runs once, on a new deliberate request
+          with the same key (23:20).
+        - After the log expired, the same key and request answer the original operation from the durable key, never a
+          second one; `X-AMBS-Idempotent-Replay` says which source answered.
+        - `503 operation_outcome_unknown` whenever the server cannot show that the operation did not happen: the answer
+          to `COMMIT` was lost; or its error does not prove a rollback (only a code meaning a rollback, over a live
+          connection, with no transaction left open, does) (23:49); or the result could not be kept in the log.
+      schema:
+        type: string
+        minLength: 16
+        maxLength: 128
+      example: SAMPLE-IDEMPOTENCY-0001-abcdef
+    ContextGeneration:
+      name: X-AMBS-Context-Generation
+      in: header
+      required: true
+      description: |
+        The `context_generation` the page last received in a response's `session` block (§4.3, §4.6). Not a tenant id and
+        not a credential: it grants nothing. Missing or malformed → `400 context_generation_required`; a valid value
+        different from the session's current one → `409 tenant_changed`. Nothing is done in either case.
+      schema:
+        type: integer
+        minimum: 0
+      example: 1
+    # S2 (1.2.0)
+    PartyId:
+      name: partyId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    AssignmentId:
+      name: assignmentId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    ProjectId:
+      name: projectId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    SearchQuery:
+      name: q
+      in: query
+      required: false
+      description: |
+        Text searched in the codes and names (Arabic and English), as a part of the text, case-insensitive, with a simple
+        Arabic normalisation on the server: أ إ آ → ا, ة → ه, ى → ي, diacritics ignored (*approved* 2026-11-21, O-10).
+        No search syntax.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 100
+    StatusFilter:
+      name: status
+      in: query
+      required: false
+      schema:
+        type: string
+        enum: [active, archived, all]
+        default: active
+    Page:
+      name: page
+      in: query
+      required: false
+      description: Page number, from 1.
+      schema:
+        type: integer
+        minimum: 1
+        default: 1
+    PageSize:
+      name: page_size
+      in: query
+      required: false
+      schema:
+        type: integer
+        minimum: 1
+        maximum: 100
+        default: 25
+    # S3 (1.3.0)
+    CategoryId:
+      name: categoryId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    ExpenseId:
+      name: expenseId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+    MembershipId:
+      name: membershipId
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/Id'
+
+  headers:
+    PrivateNoStore:
+      description: Private response, never stored by a shared cache (§4.7)
+      schema:
+        type: string
+        const: private, no-store
+    SessionCookie:
+      description: The rotated session id (§4.9). Appears only in the first response of the operation that issued it.
+      schema:
+        type: string
+    IdempotentReplay:
+      description: |
+        1.5.0. Present only when this answer is a replay of an earlier request with the same
+        `Idempotency-Key` and fingerprint; absent on the first execution. `log`: the answer kept in the 24-hour operation
+        log. `durable`: the log expired, and the original operation was found by the durable key: the success status of
+        the operation, with the expense as it is now. Either way nothing was written. A client may ignore it.
+      required: false
+      schema:
+        type: string
+        enum: [log, durable]
+    IdempotentReplayLogged:
+      description: |
+        1.5.0. On a refusal: present only when it is the refusal kept in the 24-hour operation log for
+        this key and fingerprint (a refusal caused by the request itself). A refusal is never answered from the durable
+        key, and a refusal caused by the caller's access is never kept.
+      required: false
+      schema:
+        type: string
+        enum: [log]
+
+  schemas:
+    Id:
+      type: string
+      minLength: 1
+      maxLength: 64
+      description: Opaque identifier (a UUID in the backend). Clients never parse it.
+      examples: [SAMPLE-TENANT-A]
+    Timestamp:
+      type: string
+      format: date-time
+    SessionGenerations:
+      type: object
+      additionalProperties: false
+      required: [generation, context_generation]
+      description: Carried by every response, success or error (§3.3, §4.6). Never contains the session id.
+      properties:
+        generation:
+          type: integer
+          minimum: 0
+        context_generation:
+          type: integer
+          minimum: 0
+    RoleRef:
+      type: object
+      additionalProperties: false
+      required: [id, name, is_system]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          maxLength: 64
+        is_system:
+          type: boolean
+    Company:
+      type: object
+      additionalProperties: false
+      required: [id, slug, legal_name, display_name, country_code, base_currency_code, currency_locked_at, timezone, status]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        slug:
+          type: string
+          pattern: '^[a-z0-9][a-z0-9-]{1,62}$'
+        legal_name:
+          type: string
+          maxLength: 200
+        display_name:
+          type: string
+          maxLength: 120
+        country_code:
+          type: string
+          pattern: '^[A-Z]{2}$'
+          description: ISO 3166-1 alpha-2. Set at creation; not changed by `PATCH /company`.
+        base_currency_code:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: ISO 4217. Locked once `currency_locked_at` is set (ADR-003).
+        currency_locked_at:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+        timezone:
+          type: string
+          description: IANA time zone name
+        status:
+          type: string
+          enum: [trialing, active, suspended, ended]
+          description: Mirrors the subscription state; the subscription contract itself waits for Q4.
+    CompanyResponse:
+      type: object
+      additionalProperties: false
+      required: [company, session]
+      properties:
+        company:
+          $ref: '#/components/schemas/Company'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    CompanyWithPermissionsResponse:
+      type: object
+      additionalProperties: false
+      required: [company, my_permissions, session]
+      properties:
+        company:
+          $ref: '#/components/schemas/Company'
+        my_permissions:
+          type: array
+          description: Permission codes of the caller's role in the current company (`permissions.code`)
+          uniqueItems: true
+          items:
+            type: string
+            pattern: '^[a-z_]+(\.[a-z_]+)+$'
+        my_membership_id:
+          $ref: '#/components/schemas/Id'
+          description: |
+            1.4.0 (*approved* 2026-11-26, R-4): the caller's membership in the current company. Always sent by a 1.4.0
+            server; optional in the schema so that an older server's answer stays valid.
+        my_grants:
+          type: array
+          description: |
+            1.3.0 (*approved* 2026-11-26): the codes of `my_permissions`, each once, with the widest scope the role holds it
+            with. Always sent by a 1.3.0 server; optional in the schema so that a 1.2.0 server's answer stays valid.
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/MyGrant'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    MyGrant:
+      type: object
+      additionalProperties: false
+      required: [code, scope]
+      description: 1.3.0 (*approved* 2026-11-26). A permission of the caller and the widest scope it is held with.
+      properties:
+        code:
+          type: string
+          pattern: '^[a-z_]+(\.[a-z_]+)+$'
+          description: '`permissions.code`'
+        scope:
+          type: string
+          enum: [company, assigned]
+          description: As `Grant.scope`. In the backend `role_permissions.scope`, company ↔ `tenant`, assigned ↔ `project` (S2-design D-12).
+    CompanyUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        legal_name:
+          type: string
+          maxLength: 200
+        display_name:
+          type: string
+          maxLength: 120
+        timezone:
+          type: string
+        base_currency_code:
+          type: string
+          pattern: '^[A-Z]{3}$'
+    MyMembership:
+      type: object
+      additionalProperties: false
+      required: [tenant_id, display_name, role]
+      properties:
+        tenant_id:
+          $ref: '#/components/schemas/Id'
+        display_name:
+          type: string
+        role:
+          $ref: '#/components/schemas/RoleRef'
+    Member:
+      type: object
+      additionalProperties: false
+      required: [id, user, role, status, joined_at, revoked_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        user:
+          type: object
+          additionalProperties: false
+          required: [id, name, email]
+          properties:
+            id:
+              $ref: '#/components/schemas/Id'
+            name:
+              type: string
+            email:
+              type: string
+              format: email
+        role:
+          $ref: '#/components/schemas/RoleRef'
+        status:
+          type: string
+          enum: [active, revoked]
+        joined_at:
+          $ref: '#/components/schemas/Timestamp'
+        revoked_at:
+          oneOf:
+            - $ref: '#/components/schemas/Timestamp'
+            - type: 'null'
+    MemberResponse:
+      type: object
+      additionalProperties: false
+      required: [member, session]
+      properties:
+        member:
+          $ref: '#/components/schemas/Member'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    Permission:
+      type: object
+      additionalProperties: false
+      required: [code, resource, action, zone]
+      properties:
+        code:
+          type: string
+        resource:
+          type: string
+        action:
+          type: string
+        zone:
+          $ref: '#/components/schemas/Zone'
+    Zone:
+      type: string
+      enum: [O, F1, F2, P]
+      description: ADR-009 zones.
+    Grant:
+      type: object
+      additionalProperties: false
+      required: [code, zone, scope]
+      properties:
+        code:
+          type: string
+        zone:
+          $ref: '#/components/schemas/Zone'
+        scope:
+          type: string
+          enum: [company, assigned]
+          description: '`assigned` limits the grant to the projects the member is assigned to (ADR-005).'
+    RoleWithPermissions:
+      type: object
+      additionalProperties: false
+      required: [id, name, is_system, permissions]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          maxLength: 64
+        is_system:
+          type: boolean
+        permissions:
+          type: array
+          items:
+            $ref: '#/components/schemas/Grant'
+    Invitation:
+      type: object
+      additionalProperties: false
+      required: [id, email, role, status, invited_by, created_at, expires_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        email:
+          type: string
+          format: email
+        role:
+          $ref: '#/components/schemas/RoleRef'
+        status:
+          type: string
+          enum: [pending, accepted, expired, withdrawn]
+        invited_by:
+          $ref: '#/components/schemas/Id'
+        created_at:
+          $ref: '#/components/schemas/Timestamp'
+        expires_at:
+          $ref: '#/components/schemas/Timestamp'
+          description: created_at + 7 days (approved 2026-11-21)
+    InvitationResponse:
+      type: object
+      additionalProperties: false
+      required: [invitation, session]
+      properties:
+        invitation:
+          $ref: '#/components/schemas/Invitation'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    ErrorCode:
+      type: string
+      description: |
+        The contract (§3.3); `message` is for display only and carries no logic. The S2 codes `code_taken`,
+        `client_archived`, `project_archived` and `already_assigned` are *approved* (2026-11-21, O-1, O-5, O-12). The S3 codes
+        after them are *approved* (2026-11-26, 1.3.0), `self_approval_denied` with O-2.
+      enum:
+        # §3.3
+        - unauthenticated
+        - session_expired
+        - context_required
+        - context_ended
+        - membership_revoked
+        - tenant_selection_denied
+        - permission_denied
+        - not_found
+        - tenant_changed
+        - invalid_request
+        - rate_limited
+        - service_unavailable
+        - operation_outcome_unknown
+        - operation_aborted
+        - operation_in_progress
+        - idempotency_key_reused
+        - session_rotated
+        - context_generation_required
+        # S1 codes, approved by the owner 2026-11-21. role_in_use and system_role_immutable are reserved for custom roles
+        # after launch (D-API-1); no path at launch returns them.
+        - last_owner
+        - already_member
+        - invitation_pending
+        - role_in_use
+        - system_role_immutable
+        - currency_locked
+        - self_revocation_denied
+        - code_taken
+        - client_archived
+        - project_archived
+        - already_assigned
+        # S3 (1.3.0, approved 2026-11-26)
+        - expense_not_editable
+        - invalid_transition
+        - overpayment
+        - currency_mismatch
+        - category_inactive
+        - supplier_inactive
+        - expense_paid
+        - subscription_read_only
+        - self_approval_denied
+    ErrorDetail:
+      type: object
+      additionalProperties: false
+      required: [code, message]
+      properties:
+        code:
+          $ref: '#/components/schemas/ErrorCode'
+        message:
+          type: string
+        request_id:
+          type: string
+    ErrorBody:
+      type: object
+      additionalProperties: false
+      required: [error, session]
+      description: The error envelope of §3.3, with the generations the request was computed under.
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorDetail'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    UnauthenticatedBody:
+      type: object
+      additionalProperties: false
+      required: [error]
+      description: The only error body without generations, because there is no valid session (401) or no shape yet (501).
+      properties:
+        error:
+          $ref: '#/components/schemas/ErrorDetail'
+
+    # ── S2 (1.2.0). Fields follow the backend architecture document §6.4 and §6.5 word for word ──
+    PageInfo:
+      type: object
+      additionalProperties: false
+      required: [number, size, item_count]
+      properties:
+        number:
+          type: integer
+          minimum: 1
+        size:
+          type: integer
+          minimum: 1
+          maximum: 100
+        item_count:
+          type: integer
+          minimum: 0
+          description: Items visible to the caller with this filter, not items in the company. A count, never money.
+    PartyRole:
+      type: object
+      additionalProperties: false
+      required: [role, is_active]
+      description: A row of `party_roles` (ADR-008). One party can hold several roles without duplicating its data.
+      properties:
+        role:
+          type: string
+          enum: [client, supplier, main_contractor, subcontractor, consultant, other]
+        is_active:
+          type: boolean
+    PartyContact:
+      type: object
+      additionalProperties: false
+      required: [id, contact_name, phone, email, is_primary]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        contact_name:
+          type: string
+        phone:
+          type: [string, 'null']
+          description: International format (E.164, `+` and the country calling code). No country is assumed.
+        email:
+          type: [string, 'null']
+          format: email
+        is_primary:
+          type: boolean
+    PartyContactInput:
+      type: object
+      additionalProperties: false
+      required: [contact_name]
+      properties:
+        contact_name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        phone:
+          type: [string, 'null']
+          pattern: '^\+[1-9][0-9]{6,14}$'
+          description: E.164. The calling code is part of the number; no national format is applied.
+        email:
+          type: [string, 'null']
+          format: email
+        is_primary:
+          type: boolean
+          default: false
+    Client:
+      type: object
+      additionalProperties: false
+      required: [id, party_code, name_ar, name_en, country_code, tax_registration_no, status, roles, contacts, created_at, updated_at]
+      description: |
+        A party seen through its `client` role (`parties` + `party_roles` + `party_contacts`, §6.4). `status` is the
+        state of the `client` role only (*approved* 2026-11-21, O-4); archived is `party_roles.is_active = false` in the backend,
+        with no `status` column (*approved* 2026-11-21, D-11).
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        party_code:
+          type: string
+        name_ar:
+          type: [string, 'null']
+        name_en:
+          type: [string, 'null']
+        country_code:
+          type: string
+          pattern: '^[A-Z]{2}$'
+          description: |
+            ISO 3166-1 alpha-2, the party's country (*approved* 2026-11-21, D-1). Needs a new backend migration adding the
+            column to `parties` (docs/after-launch.md, backend items).
+        tax_registration_no:
+          type: [string, 'null']
+          description: As registered, read in the terms of the party's `country_code`; no national format check here.
+        status:
+          type: string
+          enum: [active, archived]
+        roles:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartyRole'
+        contacts:
+          type: array
+          items:
+            $ref: '#/components/schemas/PartyContact'
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ClientCreate:
+      type: object
+      additionalProperties: false
+      required: [country_code]
+      anyOf:
+        - required: [name_ar]
+        - required: [name_en]
+      properties:
+        party_code:
+          type: string
+          maxLength: 50
+          description: Optional. Left out or empty, the server generates it (*approved* 2026-11-21, O-1).
+        country_code:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        name_ar:
+          type: string
+          minLength: 1
+          maxLength: 200
+        name_en:
+          type: string
+          minLength: 1
+          maxLength: 200
+        tax_registration_no:
+          type: string
+          minLength: 1
+          maxLength: 50
+        contacts:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/PartyContactInput'
+    ClientUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        country_code:
+          type: string
+          pattern: '^[A-Z]{2}$'
+        name_ar:
+          type: [string, 'null']
+          maxLength: 200
+        name_en:
+          type: [string, 'null']
+          maxLength: 200
+        tax_registration_no:
+          type: [string, 'null']
+          maxLength: 50
+        contacts:
+          type: array
+          maxItems: 20
+          items:
+            $ref: '#/components/schemas/PartyContactInput'
+    ClientResponse:
+      type: object
+      additionalProperties: false
+      required: [client, session]
+      properties:
+        client:
+          $ref: '#/components/schemas/Client'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    ClientListResponse:
+      type: object
+      additionalProperties: false
+      required: [clients, page, session]
+      properties:
+        clients:
+          type: array
+          items:
+            $ref: '#/components/schemas/Client'
+        page:
+          $ref: '#/components/schemas/PageInfo'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    Project:
+      type: object
+      additionalProperties: false
+      required: [id, project_code, client_party_id, name, status, start_date, end_date, currency_code, legacy_type_label, created_at, updated_at]
+      description: |
+        A row of `projects` (§6.5). No financial column, no contract, no amount. Only the client's id: the client's name
+        is read through `party.client.read`, which a site engineer does not hold.
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        project_code:
+          type: string
+        client_party_id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+        status:
+          type: string
+          enum: [active, archived]
+        start_date:
+          type: [string, 'null']
+          format: date
+        end_date:
+          type: [string, 'null']
+          format: date
+        currency_code:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: ISO 4217, from the `currencies` reference. No default currency is assumed.
+        legacy_type_label:
+          type: [string, 'null']
+          description: Read-only trace of the old `projects.type` (§3.2); never used to classify.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ProjectCreate:
+      type: object
+      additionalProperties: false
+      required: [client_party_id, name, currency_code]
+      properties:
+        project_code:
+          type: string
+          maxLength: 50
+          description: Optional. Left out or empty, the server generates it (*approved* 2026-11-21, O-1).
+        client_party_id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        start_date:
+          type: string
+          format: date
+        end_date:
+          type: string
+          format: date
+        currency_code:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: Required, no default in the contract; the screen pre-fills the company's base currency (*approved* 2026-11-21, O-3).
+    ProjectUpdate:
+      type: object
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 200
+        start_date:
+          type: [string, 'null']
+          format: date
+        end_date:
+          type: [string, 'null']
+          format: date
+    ProjectResponse:
+      type: object
+      additionalProperties: false
+      required: [project, session]
+      properties:
+        project:
+          $ref: '#/components/schemas/Project'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    ProjectListResponse:
+      type: object
+      additionalProperties: false
+      required: [projects, page, session]
+      properties:
+        projects:
+          type: array
+          items:
+            $ref: '#/components/schemas/Project'
+        page:
+          $ref: '#/components/schemas/PageInfo'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+
+    Assignment:
+      type: object
+      additionalProperties: false
+      required: [id, project_id, membership_id, assignment_role]
+      description: A row of `project_assignments` (§6.5). Points to a membership, not to a global user.
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        project_id:
+          $ref: '#/components/schemas/Id'
+        membership_id:
+          $ref: '#/components/schemas/Id'
+        assignment_role:
+          type: [string, 'null']
+          description: Free text (`text` in the backend); not used to compute the scope (*approved* 2026-11-21, O-14).
+    AssignmentCreate:
+      type: object
+      additionalProperties: false
+      required: [membership_id]
+      properties:
+        membership_id:
+          $ref: '#/components/schemas/Id'
+        assignment_role:
+          type: string
+          minLength: 1
+          maxLength: 50
+    AssignmentResponse:
+      type: object
+      additionalProperties: false
+      required: [assignment, session]
+      properties:
+        assignment:
+          $ref: '#/components/schemas/Assignment'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    AssignmentListResponse:
+      type: object
+      additionalProperties: false
+      required: [assignments, session]
+      properties:
+        assignments:
+          type: array
+          items:
+            $ref: '#/components/schemas/Assignment'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+
+    # ── S3 (1.3.0, approved 2026-11-26). Every schema that carries money is marked x-ambs-zone: F1 ──
+    DecimalAmount:
+      type: string
+      x-ambs-zone: F1
+      pattern: '^(0|[1-9][0-9]{0,13})(\.[0-9]{1,4})?$'
+      description: |
+        Money as decimal text, never a JSON number (no binary floating point anywhere). Up to 14 integer digits and 4
+        decimals (`NUMERIC(18,4)`, ADR-003), not negative (§6.8: CHECK amount >= 0). In a request it has no more decimals
+        than the currency's `decimals`; nothing is rounded (rounding rules are FIN-005, open).
+      examples: ['1250.00']
+    Money:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [amount, currency_code, decimals]
+      description: |
+        An amount in a response, with its currency and the number of decimals it is shown with (ADR-003 API rule: never a
+        bare number). `amount` has exactly `decimals` decimals.
+      properties:
+        amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        currency_code:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        decimals:
+          type: integer
+          minimum: 0
+          maximum: 4
+          description: From `currencies.decimals` (ADR-003), never hard-coded.
+    ExpenseApprovalStatus:
+      type: string
+      x-ambs-zone: F1
+      enum: [draft, submitted, approved, rejected, cancelled, voided]
+      description: |
+        *Approved* 2026-11-26 (O-1); the backend has `approval_status text` with no values defined (ERD), so it needs a
+        `CHECK` on these values. Transitions: draft →
+        submitted → approved | rejected; rejected → submitted; draft | submitted | rejected → cancelled; approved → voided.
+        Any other move is `409 invalid_transition`.
+    ExpenseSettlementStatus:
+      type: string
+      x-ambs-zone: F1
+      enum: [unpaid, partially_paid, paid]
+      description: As the backend (§6.8). Approved is not paid.
+    ExpenseCategory:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [id, name, active]
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        name:
+          type: string
+        active:
+          type: boolean
+    ExpenseCategoryCreate:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [name]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+    ExpenseCategoryUpdate:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      minProperties: 1
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 120
+        active:
+          type: boolean
+    ExpenseCategoryResponse:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [category, session]
+      properties:
+        category:
+          $ref: '#/components/schemas/ExpenseCategory'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    ExpenseCategoryListResponse:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [categories, session]
+      properties:
+        categories:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExpenseCategory'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    Expense:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required:
+        [
+          id,
+          project_id,
+          supplier_party_id,
+          category_id,
+          amount,
+          tax_amount,
+          incurred_on,
+          approval_status,
+          settlement_status,
+          paid_on,
+          paid_amount,
+          total_amount,
+          outstanding_amount,
+          description,
+          status_reason,
+          created_by_membership_id,
+          approved_by_membership_id,
+          approved_at,
+          voided_by_membership_id,
+          voided_at,
+          supplier,
+          created_at,
+          updated_at
+        ]
+      description: |
+        A row of `expenses` (ERD EXPENSES, §6.8), ZONE-F1. No ZONE-F2 value (budget, contract value) and no cost
+        classification here (`cost_classifications` is its own, later contract). The FX fields of ADR-003 (`base_amount`,
+        `fx_rate`, `fx_rate_date`, `fx_rate_source`) are not shown: no currency conversion at launch (S3-design D-4).
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        project_id:
+          $ref: '#/components/schemas/Id'
+        supplier_party_id:
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+        category_id:
+          $ref: '#/components/schemas/Id'
+        amount:
+          $ref: '#/components/schemas/Money'
+        tax_amount:
+          oneOf:
+            - $ref: '#/components/schemas/Money'
+            - type: 'null'
+        incurred_on:
+          type: string
+          format: date
+          description: When the cost was incurred (L2a timing). Not a payment date.
+        approval_status:
+          $ref: '#/components/schemas/ExpenseApprovalStatus'
+        settlement_status:
+          $ref: '#/components/schemas/ExpenseSettlementStatus'
+        paid_on:
+          type: [string, 'null']
+          format: date
+          description: The date of the latest payment (L3 timing); null while unpaid.
+        paid_amount:
+          $ref: '#/components/schemas/Money'
+          description: The sum of the expense's payments (`expense_payments`, O-6); zero while unpaid.
+        total_amount:
+          $ref: '#/components/schemas/Money'
+          description: |
+            Computed by the server (O-15): `amount` + `tax_amount` (a null tax counts as zero), in the expense's currency
+            and decimals. The client shows it and never computes it.
+        outstanding_amount:
+          $ref: '#/components/schemas/Money'
+          description: |
+            Computed by the server (O-15): `total_amount` − `paid_amount`, never negative (`overpayment` is refused). Zero
+            when `settlement_status` is `paid`.
+        description:
+          type: [string, 'null']
+        status_reason:
+          type: [string, 'null']
+          description: The reason of the latest reject, cancel or void (required by each of them); null otherwise (D-7).
+        created_by_membership_id:
+          $ref: '#/components/schemas/Id'
+          description: The membership that created the expense, set by the server (O-2). It cannot approve it.
+        approved_by_membership_id:
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+          description: The membership that approved it, set by the server; null until approved (O-2).
+        approved_at:
+          type: [string, 'null']
+          format: date-time
+        voided_by_membership_id:
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+          description: The membership that voided the expense, set by the server (1.4.0, R-2); null unless voided.
+        voided_at:
+          type: [string, 'null']
+          format: date-time
+        supplier:
+          oneOf:
+            - $ref: '#/components/schemas/ExpenseSupplier'
+            - type: 'null'
+          description: |
+            The supplier of `supplier_party_id` (1.4.0, R-5), its four fields only, shown even after the supplier is
+            deactivated; null when the expense has no supplier.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+    ExpenseSupplier:
+      type: object
+      additionalProperties: false
+      required: [id, party_code, name_ar, name_en]
+      description: |
+        A supplier as an expense needs it (1.4.0, R-5): the party's id, code and names. Never a tax number, a contact or
+        an amount.
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        party_code:
+          type: string
+        name_ar:
+          type: [string, 'null']
+        name_en:
+          type: [string, 'null']
+    ExpenseSupplierListResponse:
+      type: object
+      additionalProperties: false
+      required: [suppliers, page, session]
+      properties:
+        suppliers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExpenseSupplier'
+        page:
+          $ref: '#/components/schemas/PageInfo'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    ExpenseCreate:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [project_id, category_id, amount, currency_code, incurred_on]
+      properties:
+        project_id:
+          $ref: '#/components/schemas/Id'
+        category_id:
+          $ref: '#/components/schemas/Id'
+        supplier_party_id:
+          $ref: '#/components/schemas/Id'
+        amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        tax_amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        currency_code:
+          type: string
+          pattern: '^[A-Z]{3}$'
+          description: Required, no default; must be the project's currency.
+        incurred_on:
+          type: string
+          format: date
+          description: Not later than today in the company's time zone (O-12), else `400 invalid_request`.
+        description:
+          type: string
+          maxLength: 500
+    ExpenseUpdate:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      minProperties: 1
+      dependentRequired:
+        amount: [currency_code]
+        tax_amount: [currency_code]
+      properties:
+        category_id:
+          $ref: '#/components/schemas/Id'
+        supplier_party_id:
+          oneOf:
+            - $ref: '#/components/schemas/Id'
+            - type: 'null'
+        amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        tax_amount:
+          oneOf:
+            - $ref: '#/components/schemas/DecimalAmount'
+            - type: 'null'
+        currency_code:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        incurred_on:
+          type: string
+          format: date
+        description:
+          type: [string, 'null']
+          maxLength: 500
+    ExpenseReason:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [reason]
+      properties:
+        reason:
+          type: string
+          minLength: 1
+          maxLength: 500
+    ExpensePayment:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [amount, currency_code, paid_on]
+      properties:
+        amount:
+          $ref: '#/components/schemas/DecimalAmount'
+        currency_code:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        paid_on:
+          type: string
+          format: date
+          description: Not later than today in the company's time zone (R-3, 1.3.1), else `400 invalid_request`.
+    ExpensePaymentRecord:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [id, expense_id, amount, paid_on, recorded_by_membership_id, created_at]
+      description: One row of `expense_payments` (O-6). Never changed or deleted.
+      properties:
+        id:
+          $ref: '#/components/schemas/Id'
+        expense_id:
+          $ref: '#/components/schemas/Id'
+        amount:
+          $ref: '#/components/schemas/Money'
+        paid_on:
+          type: string
+          format: date
+        recorded_by_membership_id:
+          $ref: '#/components/schemas/Id'
+        created_at:
+          type: string
+          format: date-time
+    ExpensePaymentListResponse:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [payments, session]
+      properties:
+        payments:
+          type: array
+          items:
+            $ref: '#/components/schemas/ExpensePaymentRecord'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    Currency:
+      type: object
+      additionalProperties: false
+      required: [currency_code, decimals, name_ar, name_en]
+      description: A row of the backend's `currencies` (ADR-003), global reference data (O-13).
+      properties:
+        currency_code:
+          type: string
+          pattern: '^[A-Z]{3}$'
+        decimals:
+          type: integer
+          minimum: 0
+          maximum: 4
+        name_ar:
+          type: string
+        name_en:
+          type: string
+    CurrencyListResponse:
+      type: object
+      additionalProperties: false
+      required: [currencies, session]
+      properties:
+        currencies:
+          type: array
+          items:
+            $ref: '#/components/schemas/Currency'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    ExpenseResponse:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [expense, session]
+      properties:
+        expense:
+          $ref: '#/components/schemas/Expense'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    ExpenseListResponse:
+      type: object
+      x-ambs-zone: F1
+      additionalProperties: false
+      required: [expenses, page, session]
+      properties:
+        expenses:
+          type: array
+          items:
+            $ref: '#/components/schemas/Expense'
+        page:
+          $ref: '#/components/schemas/PageInfo'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+    ExpenseOperation:
+      description: |
+        1.5.0. What a financial write recorded under one `Idempotency-Key`: ids only, no amount. A
+        payment names its own row, so two intended payments of the same amount are told apart.
+      oneOf:
+        - type: object
+          additionalProperties: false
+          required: [operation_kind, expense_id]
+          properties:
+            operation_kind:
+              type: string
+              const: expense.create
+            expense_id:
+              $ref: '#/components/schemas/Id'
+        - type: object
+          additionalProperties: false
+          required: [operation_kind, expense_id, payment_id]
+          properties:
+            operation_kind:
+              type: string
+              const: expense.payment
+            expense_id:
+              $ref: '#/components/schemas/Id'
+            payment_id:
+              $ref: '#/components/schemas/Id'
+    ExpenseOperationResponse:
+      type: object
+      additionalProperties: false
+      required: [operation, session]
+      description: 1.5.0. The answer of `GET /expense-operations/lookup`.
+      properties:
+        operation:
+          $ref: '#/components/schemas/ExpenseOperation'
+        session:
+          $ref: '#/components/schemas/SessionGenerations'
+
+  responses:
+    NotDefined:
+      description: Placeholder — not defined until its blocking decision is made
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/UnauthenticatedBody'
+    Unauthenticated:
+      x-ambs-codes: [unauthenticated, session_expired]
+      description: No valid session, so no generations. Never carries Set-Cookie (§4.2, r9).
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/UnauthenticatedBody'
+          example: { error: { code: unauthenticated, message: Your session in this browser has ended } }
+    Forbidden:
+      x-ambs-codes: [permission_denied, membership_revoked, tenant_selection_denied, subscription_read_only]
+      description: |
+        `permission_denied`, `membership_revoked` or `tenant_selection_denied`; and, for S3 (1.3.0, *approved* 2026-11-26),
+        `subscription_read_only` (a change to an expense while the subscription is expired or suspended, backend C15).
+        The session stays. 1.5.0: on the two financial writes every 403 is caused by the caller's access now, is
+        never kept in the operation log, and is evaluated again at the next request with the same key; **on a retry it
+        does not say whether the operation was recorded** (`GET /expense-operations/lookup` tells). A retry is refused
+        `403 subscription_read_only` while the subscription is read-only, even when its answer is still in the log.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+          example:
+            error: { code: permission_denied, message: You do not have permission for this action }
+            session: { generation: 2, context_generation: 1 }
+    NotFound:
+      x-ambs-codes: [not_found]
+      description: |
+        Not found or not visible to this user in this company (no hint which). 1.5.0, on the two financial writes:
+        a `404` caused by the caller's access now (outside the scope) is never kept in the operation log and is evaluated
+        again at the next request; one caused by the request itself (a category or supplier that does not exist in the
+        company) is kept 24 hours and its replay carries `X-AMBS-Idempotent-Replay: log`. On a retry it does not say
+        whether the operation was recorded (the lookup tells).
+      headers:
+        X-AMBS-Idempotent-Replay:
+          $ref: '#/components/headers/IdempotentReplayLogged'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+          example:
+            error: { code: not_found, message: Item not found }
+            session: { generation: 2, context_generation: 1 }
+    Conflict:
+      x-ambs-codes:
+        [
+          tenant_changed,
+          context_required,
+          context_ended,
+          session_rotated,
+          operation_in_progress,
+          last_owner,
+          self_revocation_denied,
+          already_member,
+          invitation_pending,
+          currency_locked,
+          code_taken,
+          client_archived,
+          project_archived,
+          already_assigned,
+          expense_not_editable,
+          invalid_transition,
+          overpayment,
+          currency_mismatch,
+          category_inactive,
+          supplier_inactive,
+          expense_paid,
+          self_approval_denied
+        ]
+      description: |
+        `tenant_changed` (a stale `X-AMBS-Context-Generation`), `context_required`, `context_ended`,
+        `session_rotated`, `operation_in_progress`, or an S1 rule code (`last_owner`, `self_revocation_denied`,
+        `already_member`, `invitation_pending`, `currency_locked`), or an S2 rule code (`code_taken`, `client_archived`,
+        `project_archived`, `already_assigned`), or an S3 rule code (1.3.0, *approved* 2026-11-26: `expense_not_editable`,
+        `invalid_transition`, `overpayment`, `currency_mismatch`, `category_inactive`, `supplier_inactive`,
+        `expense_paid`, `self_approval_denied`)
+      headers:
+        X-AMBS-Idempotent-Replay:
+          $ref: '#/components/headers/IdempotentReplayLogged'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+          example:
+            error: { code: tenant_changed, message: The company changed in another tab }
+            session: { generation: 3, context_generation: 2 }
+    BadRequest:
+      x-ambs-codes: [invalid_request, context_generation_required]
+      description: |
+        `invalid_request` (invalid input), or `context_generation_required` (the `X-AMBS-Context-Generation` header is
+        missing or malformed: a fault in the page, shown as an error and never answered by reloading)
+      headers:
+        X-AMBS-Idempotent-Replay:
+          $ref: '#/components/headers/IdempotentReplayLogged'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+          example:
+            error: { code: context_generation_required, message: The request could not be sent completely }
+            session: { generation: 2, context_generation: 1 }
+    IdempotencyKeyReused:
+      x-ambs-codes: [idempotency_key_reused]
+      description: The same Idempotency-Key with another fingerprint (method, path, body or sent X-AMBS-Context-Generation)
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+          example:
+            error: { code: idempotency_key_reused, message: The request could not be accepted }
+            session: { generation: 2, context_generation: 1 }
+    RateLimited:
+      x-ambs-codes: [rate_limited]
+      description: Too many requests
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+          example:
+            error: { code: rate_limited, message: Too many attempts in a short time }
+            session: { generation: 2, context_generation: 1 }
+    Unavailable:
+      x-ambs-codes: [service_unavailable, operation_outcome_unknown]
+      description: '`service_unavailable` or `operation_outcome_unknown` (repeat with the same Idempotency-Key only)'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorBody'
+          example:
+            error: { code: operation_outcome_unknown, message: We could not confirm the result }
+            session: { generation: 2, context_generation: 1 }
+
+  examples:
+    CompanyA:
+      value:
+        company:
+          id: SAMPLE-TENANT-A
+          slug: sample-company-a
+          legal_name: SAMPLE Company A LLC
+          display_name: SAMPLE Company A
+          country_code: AE
+          base_currency_code: AED
+          currency_locked_at: null
+          timezone: Asia/Dubai
+          status: trialing
+        session: { generation: 2, context_generation: 1 }
+    CompanyAWithPermissions:
+      value:
+        company:
+          id: SAMPLE-TENANT-A
+          slug: sample-company-a
+          legal_name: SAMPLE Company A LLC
+          display_name: SAMPLE Company A
+          country_code: AE
+          base_currency_code: AED
+          currency_locked_at: null
+          timezone: Asia/Dubai
+          status: trialing
+        my_permissions:
+          [
+            members.read,
+            members.manage,
+            company.settings.write,
+            project.read,
+            project.write,
+            project.assign,
+            party.client.read,
+            party.client.write,
+            expense.read,
+            expense.write,
+            expense.approve,
+            expense.pay,
+            expense.category.write
+          ]
+        my_grants:
+          - { code: members.read, scope: company }
+          - { code: members.manage, scope: company }
+          - { code: company.settings.write, scope: company }
+          - { code: project.read, scope: company }
+          - { code: project.write, scope: company }
+          - { code: project.assign, scope: company }
+          - { code: party.client.read, scope: company }
+          - { code: party.client.write, scope: company }
+          - { code: expense.read, scope: company }
+          - { code: expense.write, scope: company }
+          - { code: expense.approve, scope: company }
+          - { code: expense.pay, scope: company }
+          - { code: expense.category.write, scope: company }
+        my_membership_id: SAMPLE-MEMBERSHIP-1
+        session: { generation: 2, context_generation: 1 }
+    # 1.3.0: a project manager of company A. A scoped grant is `assigned`, so creating a project is disabled, while
+    # recording an expense of an assigned project is allowed (the server filters by the assignment).
+    CompanyAWithPermissionsPM:
+      value:
+        company:
+          id: SAMPLE-TENANT-A
+          slug: sample-company-a
+          legal_name: SAMPLE Company A LLC
+          display_name: SAMPLE Company A
+          country_code: AE
+          base_currency_code: AED
+          currency_locked_at: null
+          timezone: Asia/Dubai
+          status: trialing
+        my_permissions: [members.read, project.read, project.write, party.client.read, expense.read, expense.write]
+        my_grants:
+          - { code: members.read, scope: company }
+          - { code: project.read, scope: assigned }
+          - { code: project.write, scope: assigned }
+          - { code: party.client.read, scope: assigned }
+          - { code: expense.read, scope: assigned }
+          - { code: expense.write, scope: assigned }
+        my_membership_id: SAMPLE-MEMBERSHIP-3
+        session: { generation: 3, context_generation: 1 }
+    # S2 (1.2.0). Two companies in two countries, so no example reads as a national default.
+    ClientA1:
+      value:
+        client:
+          id: SAMPLE-PARTY-A-1
+          party_code: SAMPLE-C-0001
+          name_ar: عميل تجريبي 1
+          name_en: SAMPLE Client 1
+          country_code: GB
+          tax_registration_no: SAMPLE-TAX-0001
+          status: active
+          roles: [{ role: client, is_active: true }, { role: supplier, is_active: true }]
+          contacts:
+            - { id: SAMPLE-CONTACT-A-1, contact_name: SAMPLE Contact 1, phone: '+447700900123', email: sample-contact-1@example.invalid, is_primary: true }
+          created_at: '2026-11-03T08:00:00Z'
+          updated_at: '2026-11-03T08:00:00Z'
+        session: { generation: 2, context_generation: 1 }
+    ClientListA:
+      value:
+        clients:
+          - id: SAMPLE-PARTY-A-1
+            party_code: SAMPLE-C-0001
+            name_ar: عميل تجريبي 1
+            name_en: SAMPLE Client 1
+            country_code: GB
+            tax_registration_no: SAMPLE-TAX-0001
+            status: active
+            roles: [{ role: client, is_active: true }, { role: supplier, is_active: true }]
+            contacts:
+              - id: SAMPLE-CONTACT-A-1
+                contact_name: SAMPLE Contact 1
+                phone: '+447700900123'
+                email: sample-contact-1@example.invalid
+                is_primary: true
+            created_at: '2026-11-03T08:00:00Z'
+            updated_at: '2026-11-03T08:00:00Z'
+        page: { number: 1, size: 25, item_count: 1 }
+        session: { generation: 2, context_generation: 1 }
+    ProjectListA:
+      value:
+        projects:
+          - id: SAMPLE-PROJECT-A-1
+            project_code: SAMPLE-P-A-0001
+            client_party_id: SAMPLE-PARTY-A-1
+            name: SAMPLE Project A1
+            status: active
+            start_date: '2026-11-10'
+            end_date: '2027-03-31'
+            currency_code: AED
+            legacy_type_label: null
+            created_at: '2026-11-03T09:00:00Z'
+            updated_at: '2026-11-03T09:00:00Z'
+          - id: SAMPLE-PROJECT-A-2
+            project_code: SAMPLE-P-A-0002
+            client_party_id: SAMPLE-PARTY-A-1
+            name: SAMPLE Project A2
+            status: active
+            start_date: null
+            end_date: null
+            currency_code: USD
+            legacy_type_label: null
+            created_at: '2026-11-04T09:00:00Z'
+            updated_at: '2026-11-04T09:00:00Z'
+        page: { number: 1, size: 25, item_count: 2 }
+        session: { generation: 2, context_generation: 1 }
+    ProjectB1:
+      value:
+        project:
+          id: SAMPLE-PROJECT-B-1
+          project_code: SAMPLE-P-B-0002
+          client_party_id: SAMPLE-PARTY-B-1
+          name: SAMPLE Project B2
+          status: active
+          start_date: '2026-12-01'
+          end_date: null
+          currency_code: SAR
+          legacy_type_label: null
+          created_at: '2026-11-21T10:00:00Z'
+          updated_at: '2026-11-21T10:00:00Z'
+        session: { generation: 5, context_generation: 3 }
+    AssignmentListA:
+      value:
+        assignments:
+          - { id: SAMPLE-ASSIGNMENT-A-1, project_id: SAMPLE-PROJECT-A-1, membership_id: SAMPLE-MEMBERSHIP-3, assignment_role: null }
+          - { id: SAMPLE-ASSIGNMENT-A-2, project_id: SAMPLE-PROJECT-A-1, membership_id: SAMPLE-MEMBERSHIP-5, assignment_role: null }
+        session: { generation: 2, context_generation: 1 }
+    # S3 (1.3.0). Each amount in its project's currency, with that currency's decimals; the tax is what the user entered.
+    # The owner (SAMPLE-MEMBERSHIP-1) created this expense and the accountant (SAMPLE-MEMBERSHIP-2) approved it: no one
+    # approves their own expense (O-2). One payment so far: total 1250.00 + 87.50 = 1337.50, outstanding 837.50 (O-15).
+    ExpenseA1:
+      value:
+        expense:
+          id: SAMPLE-EXPENSE-A-1
+          project_id: SAMPLE-PROJECT-A-1
+          supplier_party_id: SAMPLE-PARTY-A-1
+          category_id: SAMPLE-EXPCAT-A-1
+          amount: { amount: '1250.00', currency_code: AED, decimals: 2 }
+          tax_amount: { amount: '87.50', currency_code: AED, decimals: 2 }
+          incurred_on: '2026-11-18'
+          approval_status: approved
+          settlement_status: partially_paid
+          paid_on: '2026-11-20'
+          paid_amount: { amount: '500.00', currency_code: AED, decimals: 2 }
+          total_amount: { amount: '1337.50', currency_code: AED, decimals: 2 }
+          outstanding_amount: { amount: '837.50', currency_code: AED, decimals: 2 }
+          description: SAMPLE cement delivery
+          status_reason: null
+          created_by_membership_id: SAMPLE-MEMBERSHIP-1
+          approved_by_membership_id: SAMPLE-MEMBERSHIP-2
+          approved_at: '2026-11-19T10:00:00Z'
+          voided_by_membership_id: null
+          voided_at: null
+          supplier: { id: SAMPLE-PARTY-A-1, party_code: SAMPLE-C-0001, name_ar: عميل تجريبي 1, name_en: SAMPLE Client 1 }
+          created_at: '2026-11-18T08:00:00Z'
+          updated_at: '2026-11-20T09:00:00Z'
+        session: { generation: 2, context_generation: 1 }
+    ExpenseA1LaterReplay:
+      summary: 1.5.0 — a retry of the first payment after the 24-hour log expired (X-AMBS-Idempotent-Replay durable)
+      description: |
+        The expense as it is now: a second, intended payment of 400.00 was recorded since, so it shows 900.00 paid. The
+        retried payment of 500.00 is counted once; nothing was written by the retry.
+      value:
+        expense:
+          id: SAMPLE-EXPENSE-A-1
+          project_id: SAMPLE-PROJECT-A-1
+          supplier_party_id: SAMPLE-PARTY-A-1
+          category_id: SAMPLE-EXPCAT-A-1
+          amount: { amount: '1250.00', currency_code: AED, decimals: 2 }
+          tax_amount: { amount: '87.50', currency_code: AED, decimals: 2 }
+          incurred_on: '2026-11-18'
+          approval_status: approved
+          settlement_status: partially_paid
+          paid_on: '2026-11-22'
+          paid_amount: { amount: '900.00', currency_code: AED, decimals: 2 }
+          total_amount: { amount: '1337.50', currency_code: AED, decimals: 2 }
+          outstanding_amount: { amount: '437.50', currency_code: AED, decimals: 2 }
+          description: SAMPLE cement delivery
+          status_reason: null
+          created_by_membership_id: SAMPLE-MEMBERSHIP-1
+          approved_by_membership_id: SAMPLE-MEMBERSHIP-2
+          approved_at: '2026-11-19T10:00:00Z'
+          voided_by_membership_id: null
+          voided_at: null
+          supplier: { id: SAMPLE-PARTY-A-1, party_code: SAMPLE-C-0001, name_ar: عميل تجريبي 1, name_en: SAMPLE Client 1 }
+          created_at: '2026-11-18T08:00:00Z'
+          updated_at: '2026-11-22T09:00:00Z'
+        session: { generation: 2, context_generation: 1 }
+    ExpenseA4Created:
+      summary: 1.5.0 — a new expense, first execution (no X-AMBS-Idempotent-Replay)
+      value:
+        expense:
+          id: SAMPLE-EXPENSE-A-4
+          project_id: SAMPLE-PROJECT-A-1
+          supplier_party_id: null
+          category_id: SAMPLE-EXPCAT-A-1
+          amount: { amount: '420.00', currency_code: AED, decimals: 2 }
+          tax_amount: null
+          incurred_on: '2026-11-29'
+          approval_status: draft
+          settlement_status: unpaid
+          paid_on: null
+          paid_amount: { amount: '0.00', currency_code: AED, decimals: 2 }
+          total_amount: { amount: '420.00', currency_code: AED, decimals: 2 }
+          outstanding_amount: { amount: '420.00', currency_code: AED, decimals: 2 }
+          description: SAMPLE site fuel
+          status_reason: null
+          created_by_membership_id: SAMPLE-MEMBERSHIP-3
+          approved_by_membership_id: null
+          approved_at: null
+          voided_by_membership_id: null
+          voided_at: null
+          supplier: null
+          created_at: '2026-11-29T08:00:00Z'
+          updated_at: '2026-11-29T08:00:00Z'
+        session: { generation: 2, context_generation: 1 }
+    ExpenseA4LaterReplay:
+      summary: 1.5.0 — the same request retried after the 24-hour log expired (X-AMBS-Idempotent-Replay durable)
+      description: The original expense as it is now (submitted since); 201 again, nothing written, never a second expense.
+      value:
+        expense:
+          id: SAMPLE-EXPENSE-A-4
+          project_id: SAMPLE-PROJECT-A-1
+          supplier_party_id: null
+          category_id: SAMPLE-EXPCAT-A-1
+          amount: { amount: '420.00', currency_code: AED, decimals: 2 }
+          tax_amount: null
+          incurred_on: '2026-11-29'
+          approval_status: submitted
+          settlement_status: unpaid
+          paid_on: null
+          paid_amount: { amount: '0.00', currency_code: AED, decimals: 2 }
+          total_amount: { amount: '420.00', currency_code: AED, decimals: 2 }
+          outstanding_amount: { amount: '420.00', currency_code: AED, decimals: 2 }
+          description: SAMPLE site fuel
+          status_reason: null
+          created_by_membership_id: SAMPLE-MEMBERSHIP-3
+          approved_by_membership_id: null
+          approved_at: null
+          voided_by_membership_id: null
+          voided_at: null
+          supplier: null
+          created_at: '2026-11-29T08:00:00Z'
+          updated_at: '2026-11-30T07:30:00Z'
+        session: { generation: 2, context_generation: 1 }
+    ExpenseOperationPaymentA1:
+      summary: 1.5.0 — the key named a payment
+      value:
+        operation: { operation_kind: expense.payment, expense_id: SAMPLE-EXPENSE-A-1, payment_id: SAMPLE-EXPPAY-A-1 }
+        session: { generation: 2, context_generation: 1 }
+    ExpenseOperationCreateA4:
+      summary: 1.5.0 — the key named a new expense
+      value:
+        operation: { operation_kind: expense.create, expense_id: SAMPLE-EXPENSE-A-4 }
+        session: { generation: 2, context_generation: 1 }
+    ExpensePaymentsA1:
+      value:
+        payments:
+          - id: SAMPLE-EXPPAY-A-1
+            expense_id: SAMPLE-EXPENSE-A-1
+            amount: { amount: '500.00', currency_code: AED, decimals: 2 }
+            paid_on: '2026-11-20'
+            recorded_by_membership_id: SAMPLE-MEMBERSHIP-2
+            created_at: '2026-11-20T09:00:00Z'
+        session: { generation: 2, context_generation: 1 }
+    # Without payments (A-2, a draft by the project manager), partly paid (A-1), fully paid (A-3): O-15 in each state.
+    ExpenseListA:
+      value:
+        expenses:
+          - id: SAMPLE-EXPENSE-A-1
+            project_id: SAMPLE-PROJECT-A-1
+            supplier_party_id: SAMPLE-PARTY-A-1
+            category_id: SAMPLE-EXPCAT-A-1
+            amount: { amount: '1250.00', currency_code: AED, decimals: 2 }
+            tax_amount: { amount: '87.50', currency_code: AED, decimals: 2 }
+            incurred_on: '2026-11-18'
+            approval_status: approved
+            settlement_status: partially_paid
+            paid_on: '2026-11-20'
+            paid_amount: { amount: '500.00', currency_code: AED, decimals: 2 }
+            total_amount: { amount: '1337.50', currency_code: AED, decimals: 2 }
+            outstanding_amount: { amount: '837.50', currency_code: AED, decimals: 2 }
+            description: SAMPLE cement delivery
+            status_reason: null
+            created_by_membership_id: SAMPLE-MEMBERSHIP-1
+            approved_by_membership_id: SAMPLE-MEMBERSHIP-2
+            approved_at: '2026-11-19T10:00:00Z'
+            voided_by_membership_id: null
+            voided_at: null
+            supplier: { id: SAMPLE-PARTY-A-1, party_code: SAMPLE-C-0001, name_ar: عميل تجريبي 1, name_en: SAMPLE Client 1 }
+            created_at: '2026-11-18T08:00:00Z'
+            updated_at: '2026-11-20T09:00:00Z'
+          - id: SAMPLE-EXPENSE-A-2
+            project_id: SAMPLE-PROJECT-A-2
+            supplier_party_id: null
+            category_id: SAMPLE-EXPCAT-A-2
+            amount: { amount: '980.50', currency_code: USD, decimals: 2 }
+            tax_amount: null
+            incurred_on: '2026-11-19'
+            approval_status: draft
+            settlement_status: unpaid
+            paid_on: null
+            paid_amount: { amount: '0.00', currency_code: USD, decimals: 2 }
+            total_amount: { amount: '980.50', currency_code: USD, decimals: 2 }
+            outstanding_amount: { amount: '980.50', currency_code: USD, decimals: 2 }
+            description: null
+            status_reason: null
+            created_by_membership_id: SAMPLE-MEMBERSHIP-3
+            approved_by_membership_id: null
+            approved_at: null
+            voided_by_membership_id: null
+            voided_at: null
+            supplier: null
+            created_at: '2026-11-19T08:00:00Z'
+            updated_at: '2026-11-19T08:00:00Z'
+          - id: SAMPLE-EXPENSE-A-3
+            project_id: SAMPLE-PROJECT-A-1
+            supplier_party_id: null
+            category_id: SAMPLE-EXPCAT-A-1
+            amount: { amount: '300.00', currency_code: AED, decimals: 2 }
+            tax_amount: { amount: '15.00', currency_code: AED, decimals: 2 }
+            incurred_on: '2026-11-15'
+            approval_status: approved
+            settlement_status: paid
+            paid_on: '2026-11-17'
+            paid_amount: { amount: '315.00', currency_code: AED, decimals: 2 }
+            total_amount: { amount: '315.00', currency_code: AED, decimals: 2 }
+            outstanding_amount: { amount: '0.00', currency_code: AED, decimals: 2 }
+            description: SAMPLE site water
+            status_reason: null
+            created_by_membership_id: SAMPLE-MEMBERSHIP-3
+            approved_by_membership_id: SAMPLE-MEMBERSHIP-2
+            approved_at: '2026-11-16T09:00:00Z'
+            voided_by_membership_id: null
+            voided_at: null
+            supplier: null
+            created_at: '2026-11-15T08:00:00Z'
+            updated_at: '2026-11-17T09:00:00Z'
+        page: { number: 1, size: 25, item_count: 3 }
+        session: { generation: 2, context_generation: 1 }
