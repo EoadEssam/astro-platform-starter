@@ -150,7 +150,7 @@ export type Transport = (req: ApiRequest) => Promise<ApiResponse>;
 
 export type Result<T> =
     | { ok: true; status: number; data: T; session: SessionGenerations }
-    | { ok: false; status: number; code: ErrorCode; session?: SessionGenerations; detectedBy?: 'client'; retried?: true };
+    | { ok: false; status: number; code: ErrorCode; session?: SessionGenerations; detectedBy?: 'client'; retried?: true; notRepeated?: true };
 
 // ── S2 (contract 1.2.0, approved 2026-11-21): clients, projects, assignments ──
 export type PartyRoleName = 'client' | 'supplier' | 'main_contractor' | 'subcontractor' | 'consultant' | 'other';

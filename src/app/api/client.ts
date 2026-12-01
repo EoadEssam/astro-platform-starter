@@ -57,6 +57,11 @@ export const memoryGeneration = (initial: number | null = null): GenerationStore
     return { get: () => g, set: (n) => (g = n) };
 };
 
+// The financial writes a page never sends twice by itself (owner decision 2026-12-01; ../s3/operation.ts): on 409
+// session_rotated they are not repeated, the exception to the §4.6 rule. Matched on the method and the path as sent.
+const NEVER_REPEATED: readonly RegExp[] = [/^\/expenses$/, /^\/expenses\/[^/?]+\/payments$/];
+const neverRepeated = (method: ApiRequest['method'], path: string) => method === 'POST' && NEVER_REPEATED.some((p) => p.test(path));
+
 const newKey = () => (globalThis.crypto?.randomUUID ? globalThis.crypto.randomUUID() : `k-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 
 export interface ApiOptions {
@@ -80,7 +85,12 @@ export function createApi({ transport, generation, dropContextHeader }: ApiOptio
         // nothing of this request was done. It is repeated once, the same request with the same Idempotency-Key and the
         // same X-AMBS-Context-Generation, so a context that moved on is refused (tenant_changed) and never acted on.
         // Never a third time: if it comes back again, the page reloads once (./outcome.ts).
+        // Except a financial write (POST /expenses, POST /expenses/{id}/payments): never repeated by the page. The
+        // answer is returned marked notRepeated, the page reloads once to take the new context, and anything to check
+        // afterwards is a read (owner decision 2026-12-01).
         const rotated = (r: typeof res) => r.status === 409 && (r.body as Partial<ErrorBody> | null)?.error?.code === 'session_rotated';
+        if (rotated(res) && neverRepeated(method, path))
+            return { ok: false, status: res.status, code: 'session_rotated', session: undefined, notRepeated: true };
         const repeated = rotated(res);
         if (repeated) res = await transport({ method, path, headers: { ...headers }, body });
         const b = res.body as { session?: SessionGenerations } & Partial<ErrorBody>;
