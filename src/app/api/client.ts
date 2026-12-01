@@ -75,7 +75,14 @@ export function createApi({ transport, generation, dropContextHeader }: ApiOptio
             if (g !== null && !dropContextHeader?.()) headers['X-AMBS-Context-Generation'] = String(g);
             if (body !== undefined) headers['Content-Type'] = 'application/json';
         }
-        const res = await transport({ method, path, headers, body });
+        let res = await transport({ method, path, headers: { ...headers }, body });
+        // 409 session_rotated (§4.6, §4.9): the session id was rotated a moment before (another tab chose a company) and
+        // nothing of this request was done. It is repeated once, the same request with the same Idempotency-Key and the
+        // same X-AMBS-Context-Generation, so a context that moved on is refused (tenant_changed) and never acted on.
+        // Never a third time: if it comes back again, the page reloads once (./outcome.ts).
+        const rotated = (r: typeof res) => r.status === 409 && (r.body as Partial<ErrorBody> | null)?.error?.code === 'session_rotated';
+        const repeated = rotated(res);
+        if (repeated) res = await transport({ method, path, headers: { ...headers }, body });
         const b = res.body as { session?: SessionGenerations } & Partial<ErrorBody>;
         if (res.status >= 200 && res.status < 300 && b?.session) {
             const held = generation.get();
@@ -84,7 +91,9 @@ export function createApi({ transport, generation, dropContextHeader }: ApiOptio
             generation.set(b.session.context_generation);
             return { ok: true, status: res.status, data: b as T, session: b.session };
         }
-        return { ok: false, status: res.status, code: (b?.error?.code ?? 'service_unavailable') as ErrorCode, session: b?.session };
+        const code = (b?.error?.code ?? 'service_unavailable') as ErrorCode;
+        if (repeated && code === 'session_rotated') return { ok: false, status: res.status, code, session: b?.session, retried: true };
+        return { ok: false, status: res.status, code, session: b?.session };
     }
 
     return {
