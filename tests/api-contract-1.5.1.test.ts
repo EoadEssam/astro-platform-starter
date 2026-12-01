@@ -92,6 +92,18 @@ describe('1.5.1 (owner decision 1): session_rotated carries no generations', () 
         expect(b.description).toMatch(/No data, no generations, no `Set-Cookie`/);
     });
 
+    // Owner decision 2026-12-01: the exception to "repeat once" (tests/session-rotated-money-writes.test.ts)
+    it('says the two financial writes are never repeated automatically: one reload, then reads', () => {
+        const b = S.SessionRotatedBody;
+        expect(b.description).toMatch(/it repeats the request once, with the same `Idempotency-Key` and body/);
+        expect(b.description).toMatch(
+            /\*\*Except the financial writes\*\* `POST \/expenses` and\s+`POST \/expenses\/\{id\}\/payments` \(owner decision 2026-12-01\): \*\*never repeated automatically\*\*/
+        );
+        expect(b.description).toMatch(/anything to check afterwards is a read/);
+        expect(b.description).toMatch(/One write request in all from the user's click\./);
+        expect(NEW.info.description).toMatch(/`POST \/expenses` and `POST \/expenses\/\{id\}\/payments` are never repeated automatically/);
+    });
+
     it('makes every other 409 keep ErrorBody, and session_rotated never take it', () => {
         const [withGenerations, rotated] = S.ConflictBody.oneOf;
         expect(withGenerations.allOf[0].$ref).toBe('#/components/schemas/ErrorBody');

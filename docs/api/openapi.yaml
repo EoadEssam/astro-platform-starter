@@ -95,6 +95,9 @@ info:
       `503` keeps `ErrorBody` with the generations, as before.
     - `Company.status` mirrors the subscription: a subscription the backend records as `expired` is `ended` here;
       `trialing`, `active` and `suspended` keep their word. The enum is unchanged.
+    - **`session_rotated` and the financial writes** (owner decision 2026-12-01): the rule "repeat once, then reload"
+      (§4.6) has one exception. `POST /expenses` and `POST /expenses/{id}/payments` are never repeated automatically:
+      the page reloads once to take the new context, and anything to check afterwards is a read (`SessionRotatedBody`).
     - **A stored company choice is checked before it is shown** (principle approved by the owner on 2026-12-01; the codes
       below are this draft's). `POST /session/tenant` retried with the key of a choice that succeeded (the browser holds
       the new id after the **body** of the answer was lost, or an old tab repeats its request). The stored result is
@@ -2671,6 +2674,13 @@ components:
         1.5.1. `409 session_rotated` (§4.9): the session id was rotated moments ago (a company was chosen or switched);
         nothing of this request was done. No data, no generations, no `Set-Cookie`. After the 60-second window the same
         id gets `401 unauthenticated`; only signing out may use it within the window.
+
+        **What the page does (§4.6):** it repeats the request once, with the same `Idempotency-Key` and body; answered
+        `session_rotated` again, it reloads once. **Except the financial writes** `POST /expenses` and
+        `POST /expenses/{id}/payments` (owner decision 2026-12-01): **never repeated automatically**. The page reloads
+        once to take the new context, and anything to check afterwards is a read (the expense, its payments,
+        `GET /expense-operations/lookup`). The user may start it again on the reloaded page: a new operation, with a new
+        key. One write request in all from the user's click.
       properties:
         error:
           allOf:
