@@ -60,6 +60,12 @@ const mockTransport: Transport = labTransport({
         const res = handle(state, req, { user: currentUser() });
         saveState(state);
         return res;
+    },
+    // lab `rotate`: another tab chooses a company, as the demo button "switch in another tab" does
+    switchElsewhere: () => {
+        const state = loadState();
+        demo.switchInAnotherTab(state, currentUser());
+        saveState(state);
     }
 });
 

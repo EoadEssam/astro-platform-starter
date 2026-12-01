@@ -35,22 +35,24 @@ function stub(answers: ((req: ApiRequest) => ApiResponse)[], held = 3) {
 }
 
 describe('decision 1: 409 session_rotated without generations', () => {
-    it('is read as the code it is; the generation the page holds is not touched', async () => {
+    it('is read as the code it is, after the one repeat (§4.6); the generation the page holds is not touched', async () => {
         const body = responseExample('Conflict', 'sessionRotated');
         expect(Object.keys(body)).toEqual(['error']);
-        const { api, generation } = stub([() => ({ status: 409, body })]);
+        const { api, generation, sent } = stub([() => ({ status: 409, body }), () => ({ status: 409, body })]);
         const r = await api.recordExpensePayment('SAMPLE-EXPENSE-A-1', PAYMENT, 'SAMPLE-IDEMPOTENCY-0151-rotated');
-        expect(r).toEqual({ ok: false, status: 409, code: 'session_rotated', session: undefined });
+        expect(r).toEqual({ ok: false, status: 409, code: 'session_rotated', session: undefined, retried: true });
+        expect(sent.length).toBe(2); // the request and its one repeat, the same key
+        expect(sent[1].headers['Idempotency-Key']).toBe(sent[0].headers['Idempotency-Key']);
         expect(generation.get()).toBe(3);
-        const read = await stub([() => ({ status: 409, body })]).api.getCompany();
-        expect(read).toMatchObject({ ok: false, status: 409, code: 'session_rotated' });
+        const read = await stub([() => ({ status: 409, body }), () => ({ status: 409, body })]).api.getCompany();
+        expect(read).toMatchObject({ ok: false, status: 409, code: 'session_rotated', retried: true });
     });
 
-    it('has words in both languages, and leads to one retry (§4.6), whether or not the body has generations', () => {
+    it('has words in both languages; repeated after the one retry by the client, the page reloads once', () => {
         for (const lang of languages) expect(errorText('session_rotated', lang).title.length).toBeGreaterThan(5);
         const guard = { get: () => null, set: () => undefined };
-        expect(decide({ status: 409, code: 'session_rotated' }, guard).next).toBe('retryOnce');
-        expect(decide({ status: 409, code: 'session_rotated', session: { generation: 1, context_generation: 1 } }, guard).next).toBe('retryOnce');
+        expect(decide({ status: 409, code: 'session_rotated' }, guard).next).toBe('retryOnce'); // the protocol: repeat once
+        expect(decide({ status: 409, code: 'session_rotated', retried: true }, guard)).toEqual({ code: 'session_rotated', next: 'reload', autoReload: true });
     });
 });
 
@@ -120,7 +122,7 @@ describe('decision 3: Company.status ended (a subscription recorded as expired) 
     });
 });
 
-describe('proposed in the draft: membership withdrawn after the body of a company choice was lost', () => {
+describe('approved principle (2026-12-01): membership withdrawn after the body of a company choice was lost', () => {
     // SAMPLE-USER-1 is a member of company A and of company B. They choose B; the gateway does it, but the body of its
     // answer is lost on the way (the browser got the headers and the new session id; the page never saw the body, so it
     // still holds its old generation). Their membership in B is then withdrawn. The page retries with the same key.
@@ -178,5 +180,87 @@ describe('proposed in the draft: membership withdrawn after the body of a compan
         const retry = await api.selectCompany(B, 'SAMPLE-IDEMPOTENCY-0151-switch-b2');
         expect(retry.ok && retry.data.company.id).toBe(B);
         expect(state.sessions['SAMPLE-USER-1'].context_generation).toBe(generationAfterSwitch); // no second switch
+    });
+});
+
+describe('a stored company choice replayed when the context has moved on (1.5.1: 409 tenant_changed)', () => {
+    // SAMPLE-USER-1 is a member of company A and of company B, both active throughout.
+    const page = () => {
+        const state: MockState = initialState();
+        const [A, B] = Object.keys(state.tenants);
+        const api = createApi({
+            transport: async (req) => JSON.parse(JSON.stringify(handle(state, req, { user: 'SAMPLE-USER-1', now: () => NOW }))),
+            generation: memoryGeneration()
+        });
+        return { state, A, B, api };
+    };
+
+    it('B, then A, then the old request for B again: 409 tenant_changed, no data of B, no switch, the current generations', async () => {
+        const { state, A, B, api } = page();
+        await api.listMyMemberships();
+        const toB = await api.selectCompany(B, 'SAMPLE-IDEMPOTENCY-0151-old-b');
+        expect(toB.ok && toB.data.company.id).toBe(B);
+        // the old request for B, as that page sent it: the same key, the same body, the generation it held then
+        const oldRequest = { ...state.log['SAMPLE-USER-1|SAMPLE-IDEMPOTENCY-0151-old-b'] };
+        const generationOfOldPage = String(toB.ok ? toB.session.context_generation - 1 : 0);
+        expect((await api.selectCompany(A, 'SAMPLE-IDEMPOTENCY-0151-then-a')).ok).toBe(true);
+        const before = JSON.parse(JSON.stringify(state.sessions['SAMPLE-USER-1']));
+        expect(before.tenant).toBe(A);
+        const res = handle(
+            state,
+            {
+                method: 'POST',
+                path: '/session/tenant',
+                headers: { 'Idempotency-Key': 'SAMPLE-IDEMPOTENCY-0151-old-b', 'X-AMBS-Context-Generation': generationOfOldPage },
+                body: { tenant_id: B }
+            },
+            { user: 'SAMPLE-USER-1', now: () => NOW }
+        );
+        expect(res.status).toBe(409);
+        expect((res.body as { error: { code: string } }).error.code).toBe('tenant_changed');
+        expect(JSON.stringify(res.body)).not.toMatch(new RegExp(B)); // nothing of B in the answer
+        expect((res.body as { session: unknown }).session).toEqual({ generation: before.generation, context_generation: before.context_generation });
+        expect(state.sessions['SAMPLE-USER-1']).toEqual(before); // still A, no generation moved
+        expect(state.log['SAMPLE-USER-1|SAMPLE-IDEMPOTENCY-0151-old-b']).toEqual(oldRequest); // the stored choice untouched
+        // and the client would never take it as B: it is a failure, the page reloads into A
+        expect(decide({ status: 409, code: 'tenant_changed', session: before }, { get: () => null, set: () => undefined }).next).toBe('reload');
+    });
+
+    it('membership back after the context was dropped: the same retry gets 409 tenant_changed; a new choice of B works', async () => {
+        const { state, A, B, api } = page();
+        await api.listMyMemberships();
+        expect((await api.selectCompany(A)).ok).toBe(true);
+        let lose = true;
+        const lossy = createApi({
+            transport: async (req) => {
+                const res = JSON.parse(JSON.stringify(handle(state, req, { user: 'SAMPLE-USER-1', now: () => NOW })));
+                if (lose && req.path === '/session/tenant') {
+                    lose = false;
+                    throw new Error('SAMPLE: the body of the answer was lost on the way');
+                }
+                return res;
+            },
+            generation: memoryGeneration(state.sessions['SAMPLE-USER-1'].context_generation)
+        });
+        await expect(lossy.selectCompany(B, 'SAMPLE-IDEMPOTENCY-0151-back')).rejects.toThrow(/lost/);
+        const member = state.tenants[B].members.find((m) => m.user.id === 'SAMPLE-USER-1')!;
+        member.status = 'revoked';
+        expect(await lossy.selectCompany(B, 'SAMPLE-IDEMPOTENCY-0151-back')).toMatchObject({ ok: false, code: 'membership_revoked' });
+        expect(state.sessions['SAMPLE-USER-1'].tenant).toBeNull(); // the context of B was dropped
+        member.status = 'active'; // the membership comes back
+        const before = JSON.parse(JSON.stringify(state.sessions['SAMPLE-USER-1']));
+        const again = await lossy.selectCompany(B, 'SAMPLE-IDEMPOTENCY-0151-back');
+        expect(again).toMatchObject({ ok: false, status: 409, code: 'tenant_changed' });
+        expect(JSON.stringify(again)).not.toMatch(new RegExp(B));
+        expect(state.sessions['SAMPLE-USER-1']).toEqual(before); // no company chosen by the replay
+        // a new, deliberate choice (a new key) chooses B
+        const fresh = createApi({
+            transport: async (req) => JSON.parse(JSON.stringify(handle(state, req, { user: 'SAMPLE-USER-1', now: () => NOW }))),
+            generation: memoryGeneration()
+        });
+        await fresh.listMyMemberships(); // the company choice page reads its generation first
+        const chosen = await fresh.selectCompany(B, 'SAMPLE-IDEMPOTENCY-0151-new-b');
+        expect(chosen.ok && chosen.data.company.id).toBe(B);
+        expect(state.sessions['SAMPLE-USER-1'].tenant).toBe(B);
     });
 });
