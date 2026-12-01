@@ -95,11 +95,18 @@ info:
       `503` keeps `ErrorBody` with the generations, as before.
     - `Company.status` mirrors the subscription: a subscription the backend records as `expired` is `ended` here;
       `trialing`, `active` and `suspended` keep their word. The enum is unchanged.
-    - **Proposed in this draft, for the owner to decide:** `POST /session/tenant` retried after the **body** of a successful
-      answer was lost (the browser holds the new id). The stored result is returned only while the caller's membership in
-      that company is still active. A membership withdrawn since → `403 membership_revoked`, evaluated at every request
-      and never kept, as the 1.5.0 rule of 2026-11-29 23:20 does for the financial writes. 1.5.0 returned the stored
-      result whatever happened since.
+    - **A stored company choice is checked before it is shown** (principle approved by the owner on 2026-12-01; the codes
+      below are this draft's). `POST /session/tenant` retried with the key of a choice that succeeded (the browser holds
+      the new id after the **body** of the answer was lost, or an old tab repeats its request). The stored result is
+      returned only while that company is still the session's company and the caller's membership in it is still
+      active. Otherwise nothing of the stored company is shown, nothing is switched, and the refusal is never kept (it is
+      evaluated again at every request):
+      - the session's company is now another one, or none (its context was dropped) → `409 tenant_changed`, with the
+        current generations: the page reloads into the current context, and choosing that company again is a new
+        request with a new key;
+      - the same company, the membership withdrawn since → `403 membership_revoked`, and that context is dropped.
+      1.5.0 returned the stored result whatever happened since, with the current generations, so an old tab could be
+      told "company B" while the session worked on company A.
     - **For clients:** a 1.5.0 client keeps working. It reads `session` on an error only when it is there (the client in
       this repository already does), and every status value is one it knows.
 
@@ -237,9 +244,11 @@ paths:
           rotation serves only sign-out for 60 seconds (§4.9) → `409 session_rotated`, no `Set-Cookie`, no result. The user
           signs in again (the approved cost of cancelling cookie recovery, r7);
         - the original response's headers arrived (the browser holds the new id) but its body was lost → `200` with the
-          stored result and the current generations, **no `Set-Cookie`**. **1.5.1 (proposed in this draft):** only while
-          the caller's membership in that company is still active; a membership withdrawn since → `403 membership_revoked`,
-          never kept, evaluated again at every request;
+          stored result and the current generations, **no `Set-Cookie`**. **1.5.1 (principle approved 2026-12-01):** only
+          while that company is still the session's company and the caller's membership in it is still active. The
+          session's company is another one or none → `409 tenant_changed` with the current generations, nothing of the
+          stored company, nothing switched; the same company with the membership withdrawn → `403 membership_revoked`,
+          and that context is dropped. Neither refusal is kept: both are evaluated again at every request;
         - the outcome is still unknown → `503 operation_outcome_unknown`; retry with the same key only;
         - the original failed or was fenced → the same error code as the original, no `Set-Cookie`.
       parameters:

@@ -6,8 +6,10 @@ import { parse } from 'yaml';
 // Contract 1.5.1, a DRAFT for the owner's review. Owner decisions of 2026-12-01, with the design of the shared session
 // store (backend issue #7): (1) 409 session_rotated carries no generations (§4.9); (2) a 503 service_unavailable whose
 // session could not be read carries none either; (3) Company.status: a subscription recorded as `expired` is `ended`.
-// Proposed in the draft, for him to decide: a company choice replayed after its body was lost only while the caller's
-// membership is still active. Compared with the approved 1.5.0 kept byte for byte in evidence/contract-1.5.0.
+// Principle approved by him on 2026-12-01: a stored company choice is shown only while that company is still the
+// session's company and the caller's membership in it is still active (another or no company → 409 tenant_changed;
+// membership withdrawn → 403 membership_revoked). Compared with the approved 1.5.0 kept byte for byte in
+// evidence/contract-1.5.0.
 const APPROVED_150 = '0104320bb957ace4c759437dca6f7a3efe6f451bcb0e609c85e6e11c442a9092';
 const oldText = readFileSync(new URL('../docs/ambs-integration/evidence/contract-1.5.0/openapi.yaml', import.meta.url));
 const OLD = parse(oldText.toString('utf8'));
@@ -36,7 +38,7 @@ describe('1.5.1 against the approved 1.5.0', () => {
         expect([OLD.info.version, NEW.info.version]).toEqual(['1.5.0', '1.5.1']);
         expect(NEW.info.summary).toMatch(/1\.5\.1 is a DRAFT for the owner's review, approved only when he merges it/);
         expect(NEW.info.description).toMatch(/\*\*1\.5\.1: DRAFT for the owner's review\.\*\* The owner decided its first three points on 2026-12-01/);
-        expect(NEW.info.description).toMatch(/\*\*Proposed in this draft, for the owner to decide:\*\* `POST \/session\/tenant`/);
+        expect(NEW.info.description).toMatch(/\*\*A stored company choice is checked before it is shown\*\* \(principle approved by the owner on 2026-12-01/);
         expect(NEW.info.description).toMatch(/\*\*1\.5\.0: APPROVED by the owner on 2026-11-30\.\*\*/); // unchanged
     });
 
@@ -142,12 +144,21 @@ describe('1.5.1 (owner decision 3): Company.status mirrors the subscription', ()
     });
 });
 
-describe('1.5.1, proposed in the draft: a company choice replayed after its body was lost', () => {
-    it('is returned only while the membership is still active; withdrawn since → 403 membership_revoked, never kept', () => {
+describe('1.5.1, principle approved 2026-12-01: a stored company choice is checked before it is shown', () => {
+    it('is returned only while that company is still the session\u2019s and the membership is active; never kept', () => {
         const select = NEW.paths['/session/tenant'].post;
         expect(select.description).toMatch(
-            /\*\*1\.5\.1 \(proposed in this draft\):\*\* only while\s+the caller's membership in that company is still active; a membership withdrawn since → `403 membership_revoked`,\s+never kept/
+            /\*\*1\.5\.1 \(principle approved 2026-12-01\):\*\* only\s+while that company is still the session's company and the caller's membership in it is still active\./
         );
+        // the context moved on (another company, or none): 409 tenant_changed, current generations, nothing switched
+        expect(select.description).toMatch(
+            /The\s+session's company is another one or none → `409 tenant_changed` with the current generations, nothing of the\s+stored company, nothing switched;/
+        );
+        expect(select.description).toMatch(
+            /the same company with the membership withdrawn → `403 membership_revoked`,\s+and that context is dropped\. Neither refusal is kept/
+        );
+        expect(select.responses['409'].$ref).toBe('#/components/responses/Conflict');
+        expect(R.Conflict['x-ambs-codes']).toContain('tenant_changed');
         expect(select.responses['403'].$ref).toBe('#/components/responses/Forbidden');
         expect(R.Forbidden['x-ambs-codes']).toContain('membership_revoked');
         // the headers-lost case is unchanged: the old id, session_rotated, no cookie
