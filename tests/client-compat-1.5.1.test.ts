@@ -39,7 +39,7 @@ describe('decision 1: 409 session_rotated without generations', () => {
         const body = responseExample('Conflict', 'sessionRotated');
         expect(Object.keys(body)).toEqual(['error']);
         const { api, generation, sent } = stub([() => ({ status: 409, body }), () => ({ status: 409, body })]);
-        const r = await api.recordExpensePayment('SAMPLE-EXPENSE-A-1', PAYMENT, 'SAMPLE-IDEMPOTENCY-0151-rotated');
+        const r = await api.updateCompany({ display_name: 'SAMPLE Company A' }, 'SAMPLE-IDEMPOTENCY-0151-rotated');
         expect(r).toEqual({ ok: false, status: 409, code: 'session_rotated', session: undefined, retried: true });
         expect(sent.length).toBe(2); // the request and its one repeat, the same key
         expect(sent[1].headers['Idempotency-Key']).toBe(sent[0].headers['Idempotency-Key']);
@@ -48,11 +48,39 @@ describe('decision 1: 409 session_rotated without generations', () => {
         expect(read).toMatchObject({ ok: false, status: 409, code: 'session_rotated', retried: true });
     });
 
-    it('has words in both languages; repeated after the one retry by the client, the page reloads once', () => {
+    // Owner decision 2026-12-01: the exception to "repeat once". The two financial writes are never repeated
+    // automatically; the page takes the new context by one reload (tests/session-rotated-money-writes.test.ts).
+    it('is never repeated for POST /expenses and POST /expenses/{id}/payments: one request, marked not repeated', async () => {
+        const body = responseExample('Conflict', 'sessionRotated');
+        const pay = stub([() => ({ status: 409, body }), () => ({ status: 409, body })]);
+        expect(await pay.api.recordExpensePayment('SAMPLE-EXPENSE-A-1', PAYMENT, 'SAMPLE-IDEMPOTENCY-0151-pay')).toEqual({
+            ok: false,
+            status: 409,
+            code: 'session_rotated',
+            session: undefined,
+            notRepeated: true
+        });
+        expect(pay.sent.map((q) => `${q.method} ${q.path}`)).toEqual(['POST /expenses/SAMPLE-EXPENSE-A-1/payments']);
+        const create = stub([() => ({ status: 409, body }), () => ({ status: 409, body })]);
+        const made = await create.api.createExpense(
+            { project_id: 'SAMPLE-PROJECT-A-1', category_id: 'SAMPLE-EXPCAT-A-1', amount: '1000.00', currency_code: 'AED', incurred_on: '2026-11-20' },
+            'SAMPLE-IDEMPOTENCY-0151-create'
+        );
+        expect(made).toEqual({ ok: false, status: 409, code: 'session_rotated', session: undefined, notRepeated: true });
+        expect(create.sent.map((q) => `${q.method} ${q.path}`)).toEqual(['POST /expenses']);
+        expect(create.generation.get()).toBe(3);
+    });
+
+    it('has words in both languages; after the one repeat, or never repeated, the page reloads once', () => {
         for (const lang of languages) expect(errorText('session_rotated', lang).title.length).toBeGreaterThan(5);
         const guard = { get: () => null, set: () => undefined };
         expect(decide({ status: 409, code: 'session_rotated' }, guard).next).toBe('retryOnce'); // the protocol: repeat once
         expect(decide({ status: 409, code: 'session_rotated', retried: true }, guard)).toEqual({ code: 'session_rotated', next: 'reload', autoReload: true });
+        expect(decide({ status: 409, code: 'session_rotated', notRepeated: true }, guard)).toEqual({
+            code: 'session_rotated',
+            next: 'reload',
+            autoReload: true
+        });
     });
 });
 
