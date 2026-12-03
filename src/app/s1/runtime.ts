@@ -60,6 +60,12 @@ const mockTransport: Transport = labTransport({
         const res = handle(state, req, { user: currentUser() });
         saveState(state);
         return res;
+    },
+    // lab `rotate`: another tab chooses a company, as the demo button "switch in another tab" does
+    switchElsewhere: () => {
+        const state = loadState();
+        demo.switchInAnotherTab(state, currentUser());
+        saveState(state);
     }
 });
 
@@ -124,7 +130,11 @@ export function boot(): Page {
         notice.hidden = false;
     };
 
+    // Once this page has decided to reload, it is about to be replaced: a later failure (a read the screen started
+    // before the reload, answered under the old context) is neither shown over the first message nor a second reload.
+    let reloading = false;
     const report = (f: Failure) => {
+        if (reloading) return;
         handleFailure(f, {
             guard,
             lang,
@@ -134,6 +144,7 @@ export function boot(): Page {
             },
             // the message stays readable for a moment, then the one reload happens
             reload: () => {
+                reloading = true;
                 const body = notice.querySelector('.ambs-state__body');
                 if (body) body.textContent = `${body.textContent} ${tr('s1.reloading')}`;
                 setTimeout(() => location.reload(), 1500);

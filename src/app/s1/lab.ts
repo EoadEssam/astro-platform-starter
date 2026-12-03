@@ -10,6 +10,10 @@
 //   back an entry another request used (review of 8fbd5d7, P4).
 // - hide: fields left out of the answer to GET /company, as an older server would (e.g. ["my_membership_id"], a
 //   1.3.x server: review of c3a9525, item 3).
+// - rotate: the next matching request reaches a session whose id another tab rotated a moment before, by choosing a
+//   company (contract §4.9): that choice is made in the mock (switchElsewhere), and the request is answered
+//   409 session_rotated without generations (1.5.1) and is NOT handled. Each entry is used once, taken from the
+//   configuration as it is when the request arrives.
 import type { ApiRequest, ApiResponse, Transport } from '../api/types';
 
 export const LAB_KEY = 'ambs.s1.lab';
@@ -19,6 +23,7 @@ export interface LabConfig {
     absent?: string[];
     lose?: string[];
     hide?: string[];
+    rotate?: string[];
     trace?: boolean;
 }
 export interface LabStore {
@@ -37,6 +42,7 @@ const config = (store: LabStore): LabConfig => {
 export function labTransport(deps: {
     store: LabStore;
     serve: (req: ApiRequest) => ApiResponse; // the mock: load its state, handle the request, save the state
+    switchElsewhere?: () => void; // another tab chooses a company (the mock's demo.switchInAnotherTab), for `rotate`
     sleep?: (ms: number) => Promise<void>;
     clock?: () => number;
 }): Transport {
@@ -48,6 +54,14 @@ export function labTransport(deps: {
         if (l.trace) {
             const trace = JSON.parse(deps.store.read(`${LAB_KEY}.trace`) ?? '[]') as string[];
             deps.store.write(`${LAB_KEY}.trace`, JSON.stringify([...trace, `${clock()} ${req.method} ${req.path}`]));
+        }
+        const fresh = config(deps.store);
+        const rotated = fresh.rotate?.findIndex(hit) ?? -1;
+        if (rotated >= 0) {
+            fresh.rotate!.splice(rotated, 1);
+            deps.store.write(LAB_KEY, JSON.stringify(fresh));
+            deps.switchElsewhere?.();
+            return { status: 409, body: { error: { code: 'session_rotated', message: 'Your session changed a moment ago. Try again.' } } };
         }
         const wait = Object.entries(l.slow ?? {}).find(([prefix]) => hit(prefix))?.[1];
         if (wait) await sleep(wait);

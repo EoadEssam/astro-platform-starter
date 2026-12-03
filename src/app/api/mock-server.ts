@@ -8,7 +8,9 @@
 //      method + path + body + the X-AMBS-Context-Generation sent. Same fingerprint → the stored result with the
 //      current generations; another fingerprint (another request, or the same one from another context) → 422
 //      `idempotency_key_reused`. It stores status and body only (no cookie, no session id). It comes before step 4,
-//      so a company choice retried after its response body was lost gets the stored result (contract 1.1.0 §4.8);
+//      so a company choice retried after its response body was lost gets the stored result (contract 1.1.0 §4.8),
+//      while it is still the session's company and the caller's membership in it is active (1.5.1: otherwise 409
+//      tenant_changed, or 403 membership_revoked; principle approved 2026-12-01);
 //   4. mutations: a generation other than the current one → 409 `tenant_changed`;
 //   5. the company context: none → 409 `context_required`; the caller's membership revoked → 403
 //      `membership_revoked` and the context is dropped (context_generation rises, §4.6);
@@ -105,6 +107,22 @@ export function handle(state: MockState, req: ApiRequest, { user, now = Date.now
         const logged = state.log[`${user}|${key}`];
         if (logged) {
             if (logged.fingerprint !== fingerprint) return fail(422, 'idempotency_key_reused', session);
+            // 1.5.1 (principle approved by the owner 2026-12-01): a company choice is replayed from the log only while it
+            // is still the session's choice and the caller's membership in it is still active. Neither refusal is kept;
+            // both are evaluated again at every request, and neither changes the company:
+            // - the session's company is now another one, or none (the context was dropped) → 409 tenant_changed, with
+            //   the current generations and nothing of the stored company: the page reloads into the current context;
+            // - the same company, the membership withdrawn since → 403 membership_revoked, and that context is dropped.
+            if (req.path === '/session/tenant' && logged.status < 300) {
+                const chosen = (logged.body as { company?: { id?: string } }).company?.id;
+                if (!chosen || session.tenant !== chosen) return fail(409, 'tenant_changed', session);
+                const t = state.tenants[chosen];
+                if (!t || !activeMembership(t, user)) {
+                    session.tenant = null;
+                    session.context_generation += 1;
+                    return fail(403, 'membership_revoked', session);
+                }
+            }
             const b = copy(logged.body) as Record<string, unknown>;
             return { status: logged.status, body: { ...b, session: gens(session) } };
         }

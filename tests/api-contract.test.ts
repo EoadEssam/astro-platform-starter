@@ -91,18 +91,34 @@ describe('OpenAPI draft: company, membership, roles, invitations', () => {
         expect(doc.components.responses.BadRequest.description).toMatch(/context_generation_required/);
     });
 
-    it('carries the session generations in every 2xx JSON body and every error body except 401 (§3.3)', () => {
-        const schemaOf = (r: any) => {
-            const resp = r.$ref ? resolve(r.$ref) : r;
-            const sch = resp.content?.['application/json']?.schema;
-            return sch?.$ref ? resolve(sch.$ref) : sch;
-        };
+    // Changed requirement, stated openly: owner decisions 1 and 2 of 2026-12-01 (contract 1.5.1 draft). Until 1.5.0 the
+    // only body without generations was 401. 1.5.1 adds exactly two, each for one code: 409 session_rotated
+    // (SessionRotatedBody, §4.9) and 503 service_unavailable when the session could not be read (SessionUnreadableBody).
+    // Every other body, the other branch of those two responses included, still carries them.
+    it('carries the session generations in every 2xx JSON body and every error body except 401, session_rotated and an unreadable session (§3.3, 1.5.1)', () => {
+        const deref = (n: any) => (n?.$ref ? resolve(n.$ref) : n);
+        const schemaOf = (r: any) => deref(deref(r).content?.['application/json']?.schema);
+        const withSession = (sch: any) =>
+            (sch.required ?? []).includes('session') && sch.properties?.session?.$ref === '#/components/schemas/SessionGenerations';
+        const WITHOUT: Record<string, string> = { '409': '#/components/schemas/SessionRotatedBody', '503': '#/components/schemas/SessionUnreadableBody' };
         for (const o of operations.filter((o) => o.op['x-ambs-status'] !== 'placeholder'))
             for (const [status, r] of Object.entries(o.op.responses as Record<string, any>)) {
                 const sch = schemaOf(r);
                 if (!sch) continue; // 204 has no body
-                const hasSession = (sch.required ?? []).includes('session') && sch.properties?.session?.$ref === '#/components/schemas/SessionGenerations';
-                expect([o.op.operationId, status, hasSession]).toEqual([o.op.operationId, status, status !== '401']);
+                if (!sch.oneOf) {
+                    expect([o.op.operationId, status, withSession(sch)]).toEqual([o.op.operationId, status, status !== '401']);
+                    continue;
+                }
+                // a oneOf body: every branch carries the generations but the one named for this status
+                const branches = sch.oneOf.map((b: any) => [b.$ref ?? null, withSession(deref(b.allOf?.[0] ?? b))]);
+                expect([o.op.operationId, status, branches]).toEqual([
+                    o.op.operationId,
+                    status,
+                    [
+                        [status === '503' ? '#/components/schemas/ErrorBody' : null, true],
+                        [WITHOUT[status], false]
+                    ]
+                ]);
             }
     });
 

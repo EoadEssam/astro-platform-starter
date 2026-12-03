@@ -1,8 +1,8 @@
 openapi: 3.1.0
 info:
   title: AMBS gateway API — company, membership, roles, invitations
-  version: 1.5.0
-  summary: APPROVED by the owner on 2026-11-21 (slices S1 and S2) and on 2026-11-26 (slice S3, my_grants, and the 1.3.1 and 1.4.0 additions). The owner approved the 1.5.0 additions on 2026-11-30. Contract first (launch plan item 8); screens build on its examples.
+  version: 1.5.1
+  summary: APPROVED by the owner on 2026-11-21 (slices S1 and S2) and on 2026-11-26 (slice S3, my_grants, and the 1.3.1 and 1.4.0 additions). The owner approved the 1.5.0 additions on 2026-11-30. 1.5.1 is a DRAFT for the owner's review, approved only when he merges it. Contract first (launch plan item 8); screens build on its examples.
   license:
     name: Proprietary — private API of the AMBS platform
     identifier: LicenseRef-AMBS-Proprietary
@@ -32,7 +32,9 @@ info:
       session's current one** → `409 tenant_changed`. Either way nothing is done. This stops an old tab acting on another
       company.
     - **Every response carries the session generations** (§3.3, §4.6): `session.generation` and `session.context_generation`
-      in the body, on success and on error.
+      in the body, on success and on error. Three answers carry none, because they have no session to read them from
+      (1.5.1): `401` (no valid session), `409 session_rotated` (§4.9) and a `503 service_unavailable` whose session could not
+      be read.
     - **Mutations carry `Idempotency-Key`** (§4.8). The same key with another body is `idempotency_key_reused` (422). The
       operation log keeps the result only: never a `Set-Cookie`, a session id, a context token or any secret.
     - **Errors** use one body (`ErrorBody`) with the codes of §3.3, plus six S1 codes *approved* on 2026-11-21.
@@ -82,6 +84,34 @@ info:
       (`403 subscription_read_only`, or `404` after a project assignment was withdrawn): the lookup tells. A 4xx answer to
       the **first** sending of a key still means nothing was recorded. A 1.4.0 client, which never sends a key twice and
       ignores headers it does not know, keeps working unchanged.
+
+    **1.5.1: DRAFT for the owner's review.** The owner decided its first three points on 2026-12-01, with the design of the
+    shared session store (backend issue #7). The version is approved only when the owner merges it; everything approved
+    above stays as it is. No path, parameter, field or error code is added or removed:
+    - `409 session_rotated` carries **no generations** (§4.9: no data, no generations, no `Set-Cookie`). Its body is
+      `SessionRotatedBody`, the error alone. 1.5.0 named the code in `Conflict`, whose body (`ErrorBody`) required them.
+    - A `503 service_unavailable` carries **no generations when the session itself could not be read** (the session store
+      unavailable): `SessionUnreadableBody`. Nothing was read from the operation log and nothing was started. Any other
+      `503` keeps `ErrorBody` with the generations, as before.
+    - `Company.status` mirrors the subscription: a subscription the backend records as `expired` is `ended` here;
+      `trialing`, `active` and `suspended` keep their word. The enum is unchanged.
+    - **`session_rotated` and the financial writes** (owner decision 2026-12-01): the rule "repeat once, then reload"
+      (§4.6) has one exception. `POST /expenses` and `POST /expenses/{id}/payments` are never repeated automatically:
+      the page reloads once to take the new context, and anything to check afterwards is a read (`SessionRotatedBody`).
+    - **A stored company choice is checked before it is shown** (principle approved by the owner on 2026-12-01; the codes
+      below are this draft's). `POST /session/tenant` retried with the key of a choice that succeeded (the browser holds
+      the new id after the **body** of the answer was lost, or an old tab repeats its request). The stored result is
+      returned only while that company is still the session's company and the caller's membership in it is still
+      active. Otherwise nothing of the stored company is shown, nothing is switched, and the refusal is never kept (it is
+      evaluated again at every request):
+      - the session's company is now another one, or none (its context was dropped) → `409 tenant_changed`, with the
+        current generations: the page reloads into the current context, and choosing that company again is a new
+        request with a new key;
+      - the same company, the membership withdrawn since → `403 membership_revoked`, and that context is dropped.
+      1.5.0 returned the stored result whatever happened since, with the current generations, so an old tab could be
+      told "company B" while the session worked on company A.
+    - **For clients:** a 1.5.0 client keeps working. It reads `session` on an error only when it is there (the client in
+      this repository already does), and every status value is one it knows.
 
     **S2 — clients, projects and assignments (version 1.2.0): APPROVED by the owner on 2026-11-21** (review round 8),
     with the decisions recorded in `docs/proposals/s2-contract-design.md`. Every S2 operation carries
@@ -217,7 +247,11 @@ paths:
           rotation serves only sign-out for 60 seconds (§4.9) → `409 session_rotated`, no `Set-Cookie`, no result. The user
           signs in again (the approved cost of cancelling cookie recovery, r7);
         - the original response's headers arrived (the browser holds the new id) but its body was lost → `200` with the
-          stored result and the current generations, **no `Set-Cookie`**;
+          stored result and the current generations, **no `Set-Cookie`**. **1.5.1 (principle approved 2026-12-01):** only
+          while that company is still the session's company and the caller's membership in it is still active. The
+          session's company is another one or none → `409 tenant_changed` with the current generations, nothing of the
+          stored company, nothing switched; the same company with the membership withdrawn → `403 membership_revoked`,
+          and that context is dropped. Neither refusal is kept: both are evaluated again at every request;
         - the outcome is still unknown → `503 operation_outcome_unknown`; retry with the same key only;
         - the original failed or was fenced → the same error code as the original, no `Set-Cookie`.
       parameters:
@@ -2354,7 +2388,9 @@ components:
         status:
           type: string
           enum: [trialing, active, suspended, ended]
-          description: Mirrors the subscription state; the subscription contract itself waits for Q4.
+          description: |
+            Mirrors the subscription state; the subscription contract itself waits for Q4. **1.5.1:** a subscription the
+            backend records as `expired` is `ended` here; `trialing`, `active` and `suspended` keep their word.
     CompanyResponse:
       type: object
       additionalProperties: false
@@ -2624,10 +2660,70 @@ components:
       type: object
       additionalProperties: false
       required: [error]
-      description: The only error body without generations, because there is no valid session (401) or no shape yet (501).
+      description: |
+        An error body without generations, because there is no valid session (401) or no shape yet (501). 1.5.1 adds two
+        more for the same reason, each for one code: `SessionRotatedBody` and `SessionUnreadableBody`.
       properties:
         error:
           $ref: '#/components/schemas/ErrorDetail'
+    SessionRotatedBody:
+      type: object
+      additionalProperties: false
+      required: [error]
+      description: |
+        1.5.1. `409 session_rotated` (§4.9): the session id was rotated moments ago (a company was chosen or switched);
+        nothing of this request was done. No data, no generations, no `Set-Cookie`. After the 60-second window the same
+        id gets `401 unauthenticated`; only signing out may use it within the window.
+
+        **What the page does (§4.6):** it repeats the request once, with the same `Idempotency-Key` and body; answered
+        `session_rotated` again, it reloads once. **Except the financial writes** `POST /expenses` and
+        `POST /expenses/{id}/payments` (owner decision 2026-12-01): **never repeated automatically**. The page reloads
+        once to take the new context, and anything to check afterwards is a read (the expense, its payments,
+        `GET /expense-operations/lookup`). The user may start it again on the reloaded page: a new operation, with a new
+        key. One write request in all from the user's click.
+      properties:
+        error:
+          allOf:
+            - $ref: '#/components/schemas/ErrorDetail'
+            - type: object
+              properties:
+                code:
+                  const: session_rotated
+    SessionUnreadableBody:
+      type: object
+      additionalProperties: false
+      required: [error]
+      description: |
+        1.5.1. `503 service_unavailable` when the session itself could not be read (the session store unavailable). The
+        server read nothing from the operation log and started nothing, so it has no generations to give. Not
+        `401`: the session did not end.
+      properties:
+        error:
+          allOf:
+            - $ref: '#/components/schemas/ErrorDetail'
+            - type: object
+              properties:
+                code:
+                  const: service_unavailable
+    ConflictBody:
+      description: 1.5.1. The body of a `409`. `ErrorBody` for every code but `session_rotated`, which carries no generations.
+      oneOf:
+        - allOf:
+            - $ref: '#/components/schemas/ErrorBody'
+            - not:
+                properties:
+                  error:
+                    properties:
+                      code:
+                        const: session_rotated
+        - $ref: '#/components/schemas/SessionRotatedBody'
+    UnavailableBody:
+      description: |
+        1.5.1. The body of a `503`. `ErrorBody` with the generations when the session was read; `SessionUnreadableBody`
+        when it could not be read.
+      oneOf:
+        - $ref: '#/components/schemas/ErrorBody'
+        - $ref: '#/components/schemas/SessionUnreadableBody'
 
     # ── S2 (1.2.0). Fields follow the backend architecture document §6.4 and §6.5 word for word ──
     PageInfo:
@@ -3492,10 +3588,17 @@ components:
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/ErrorBody'
-          example:
-            error: { code: tenant_changed, message: The company changed in another tab }
-            session: { generation: 3, context_generation: 2 }
+            $ref: '#/components/schemas/ConflictBody'
+          examples:
+            tenantChanged:
+              summary: Every 409 but session_rotated carries the generations
+              value:
+                error: { code: tenant_changed, message: The company changed in another tab }
+                session: { generation: 3, context_generation: 2 }
+            sessionRotated:
+              summary: 1.5.1 — session_rotated carries no generations (§4.9)
+              value:
+                error: { code: session_rotated, message: Your session changed a moment ago. Try again. }
     BadRequest:
       x-ambs-codes: [invalid_request, context_generation_required]
       description: |
@@ -3533,14 +3636,24 @@ components:
             session: { generation: 2, context_generation: 1 }
     Unavailable:
       x-ambs-codes: [service_unavailable, operation_outcome_unknown]
-      description: '`service_unavailable` or `operation_outcome_unknown` (repeat with the same Idempotency-Key only)'
+      description: |
+        `service_unavailable` or `operation_outcome_unknown` (repeat with the same Idempotency-Key only). 1.5.1: a
+        `service_unavailable` whose session could not be read carries no generations (`SessionUnreadableBody`); nothing
+        was read from the operation log and nothing was started.
       content:
         application/json:
           schema:
-            $ref: '#/components/schemas/ErrorBody'
-          example:
-            error: { code: operation_outcome_unknown, message: We could not confirm the result }
-            session: { generation: 2, context_generation: 1 }
+            $ref: '#/components/schemas/UnavailableBody'
+          examples:
+            outcomeUnknown:
+              summary: The session was read; the outcome of the operation is not known yet
+              value:
+                error: { code: operation_outcome_unknown, message: We could not confirm the result }
+                session: { generation: 2, context_generation: 1 }
+            sessionUnreadable:
+              summary: 1.5.1 — the session could not be read; nothing was read or started, so no generations
+              value:
+                error: { code: service_unavailable, message: The service is unavailable. Nothing was done. }
 
   examples:
     CompanyA:
